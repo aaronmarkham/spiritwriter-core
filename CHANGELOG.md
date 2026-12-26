@@ -4,6 +4,26 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [0.12.5] — 2026-12-26
+
+**Hydration keeps what qualifies a fact, and shards keep their session** ([#108](https://github.com/aaronmarkham/spiritwriter-core/issues/108)). Shards that set none of the new fields keep their `shard_id` and `content_hash`.
+
+### Added
+- `ShardAtom.qualifiers` (short strings) and `ShardAtom.status` (`AtomStatus.DENIED` or `ENDED`). Both hydration formats print them, as `NOT TRUE:` / `NO LONGER TRUE:` before the statement and `(only when hour is noon; disputed)` after it. Both are part of `content_hash` and `shard_id` when set.
+- `MemoryShard.session`: the `run_id` of the trace the knowledge was learned in. Part of `shard_id` when set, so the same knowledge from two sessions is two shards.
+- `parse_trace_ref()` / `TraceRef`, which read `chain:<run_id>#<event hash>` and refuse anything else, and `latest_trace_ref(path)`.
+- `current_trace_ref()` in `spiritwriter.agents.claude_code` and `spiritwriter.agents.kiro`, and a `ref` subcommand on `spiritwriter-claude-hook` and `spiritwriter-kiro-hook`. A subagent's id resolves to its parent's session.
+
+### Changed
+- **Hydrated output changes for some existing shards.** `confidence` below 1.0 is now printed by `hydrate_context()` and `hydrate_compact()`.
+- Continuation lines of a multi-line `text` are indented by two spaces.
+
+### Fixed
+- A value, key, entity, qualifier, tag or scope could start a new line in hydrated output, forging another atom, or close the `<shard>` wrapper. Line breaks now print as `\n` and shard tags are escaped; `text` cannot close the wrapper or start an unindented line either.
+
+### Compatibility
+- Releases before this one refuse to load a shard that uses `qualifiers`, `status` or `session` (content mismatch), so upgrade readers before writers.
+
 ## [0.12.4] — 2026-10-23
 
 **Kiro sessions can be recorded as traces.** `spiritwriter.agents.kiro` turns Kiro (IDE and CLI) command-hook payloads into the same hash-chained frames the Claude Code recorder writes, so existing readers and `verify_chain` work unchanged.
