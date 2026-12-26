@@ -85,6 +85,7 @@ from spiritwriter.agents.claude_code import (
     _text_receipt,
     _url_summary,
     artifact_receipt,
+    ref_argv,
     run_ref,
     scrub,
     session_ref,
@@ -1268,8 +1269,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_install(args[1:])
     if args and args[0] in ("on", "off", "status"):
         return run_toggle(args[0], args[1:])
-    if args and args[0] == "ref":
-        return run_ref(args[1:], "spiritwriter-kiro-hook", KIRO_SESSION_ENV, current_trace_ref)
+    ref_args = ref_argv(args)
+    if ref_args is not None:
+        return run_ref(ref_args, "spiritwriter-kiro-hook", KIRO_SESSION_ENV, current_trace_ref)
     return run_hook(args)
 
 

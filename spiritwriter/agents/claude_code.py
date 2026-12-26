@@ -403,6 +403,21 @@ def current_trace_ref(session_id: str | None = None, trace_dir: str | None = Non
     return session_ref(session_id, trace_path(session_id, trace_dir))
 
 
+def ref_argv(args: list[str]) -> list[str] | None:
+    """The arguments for ``ref``, or None if this isn't a ``ref`` call.
+
+    ``--dir DIR`` may come first, as when ``ref`` is added to the end of a
+    configured hook command. Recording mode would otherwise wait on stdin
+    and write an event.
+    """
+    i = 0
+    while args[i:i + 1] == ["--dir"]:
+        i += 2
+    if args[i:i + 1] != ["ref"]:
+        return None
+    return args[:i] + args[i + 1:]
+
+
 def run_ref(argv: list[str], prog: str, env_var: str,
             lookup: Callable[[str | None, str | None], str | None]) -> int:
     """``<prog> ref [SESSION_ID] [--dir DIR]``: print a session's current trace ref."""
@@ -436,8 +451,9 @@ def main(argv: list[str] | None = None) -> int:
     steer the agent. Failures go to stderr as one line.
     """
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] == "ref":
-        return run_ref(args[1:], "spiritwriter-claude-hook", SESSION_ENV, current_trace_ref)
+    ref_args = ref_argv(args)
+    if ref_args is not None:
+        return run_ref(ref_args, "spiritwriter-claude-hook", SESSION_ENV, current_trace_ref)
     trace_dir = None
     if "--dir" in args:
         i = args.index("--dir")

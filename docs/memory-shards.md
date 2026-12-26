@@ -140,7 +140,9 @@ shard2 = MemoryShard(
 assert shard.shard_id == shard2.shard_id    # different created_at, same ID
 ```
 
-What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms+scope+origin are the same shard regardless of when or how they were minted.
+What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms+scope+origin (and `session`, when set) are the same shard regardless of when or how they were minted.
+
+This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today, and a network of agents converges on a single object instead of a swarm of near-duplicates.
 
 ### Which session learned it
 
@@ -159,8 +161,6 @@ shard = MemoryShard(
 ```
 
 The store does not index shards by session, or answer "which sessions have said this?". To ask that, compare shards by scope, origin and `[a.content_hash for a in shard.atoms]`, and collect their `session`s.
-
-This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today, and a network of agents converges on a single object instead of a swarm of near-duplicates.
 
 ### DecayClass — how long shards live
 

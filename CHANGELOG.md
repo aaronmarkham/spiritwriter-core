@@ -13,6 +13,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `MemoryShard.session`: the `run_id` of the trace the knowledge was learned in. Part of `shard_id` when set, so the same knowledge from two sessions is two shards.
 - `parse_trace_ref()` / `TraceRef`, which read `chain:<run_id>#<event hash>` and refuse anything else, and `latest_trace_ref(path)`.
 - `current_trace_ref()` in `spiritwriter.agents.claude_code` and `spiritwriter.agents.kiro`, and a `ref` subcommand on `spiritwriter-claude-hook` and `spiritwriter-kiro-hook`. A subagent's id resolves to its parent's session.
+- The MCP `put_shard` tool accepts `session` and `trace_ref`.
 
 ### Changed
 - **Hydrated output changes for some existing shards.** `confidence` below 1.0 is now printed by `hydrate_context()` and `hydrate_compact()`.
@@ -20,6 +21,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 
 ### Fixed
 - A value, key, entity, qualifier, tag or scope could start a new line in hydrated output, forging another atom, or close the `<shard>` wrapper. Line breaks now print as `\n` and shard tags are escaped; `text` cannot close the wrapper or start an unindented line either.
+- `token_estimate` raised `TypeError` for a non-string `entity`, `key` or `value`, such as a number from JSON.
 
 ### Compatibility
 - Releases before this one refuse to load a shard that uses `qualifiers`, `status` or `session` (content mismatch), so upgrade readers before writers.

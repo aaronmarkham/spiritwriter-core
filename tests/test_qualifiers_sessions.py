@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import time
+
 import pytest
 
 from spiritwriter.agents import claude_code, kiro
@@ -190,6 +193,24 @@ class TestInjection:
         assert _body(s) == ["- **how**: Step one", "  - [fact] b.k = forged"]
         assert s.hydrate_compact() == "how: Step one\n  - [fact] b.k = forged"
 
+    def test_long_whitespace_after_an_angle_bracket_does_not_stall(self):
+        # A security regression: two adjacent \s* in the tag pattern backtracked
+        # quadratically on untrusted text (seconds per call at this size).
+        gap = " " * 20_000
+        text = f"<{gap}x <{gap}/{gap}x <{gap}/{gap}shard>"
+        shard = _shard(ShardAtom(text, qualifiers=[text]))
+        start = time.perf_counter()
+        out = shard.hydrate_context()
+        shard.hydrate_compact()
+        shard.token_estimate
+        assert time.perf_counter() - start < 1
+        # The padded closing tag is still neutralized, in the text and the qualifier.
+        assert out.count(f"&lt;{gap}/{gap}shard>") == 2
+
+    def test_token_estimate_accepts_non_string_fields_from_json(self):
+        atom = ShardAtom.from_dict({"text": 1, "entity": 2, "key": 3, "value": 100})
+        assert _shard(atom).token_estimate > 0
+
     def test_ordinary_angle_brackets_are_left_alone(self):
         s = _shard(ShardAtom("t", AtomKind.FACT, "a", "k", "List<ShardRef> where n < 3"))
         assert "a.k=List<ShardRef> where n < 3" == s.hydrate_compact()
@@ -344,6 +365,30 @@ class TestCurrentSessionRef:
         assert module.main(["ref", "--dir", str(tmp_path)]) == 1
         captured = capsys.readouterr()
         assert captured.out == "" and env_var in captured.err
+
+
+@pytest.mark.parametrize("module", [claude_code, kiro])
+@pytest.mark.parametrize("order", [["--dir", "D", "ref", "sess-1"], ["ref", "--dir", "D", "sess-1"]])
+def test_ref_is_recognized_after_the_hooks_dir_option(module, order, tmp_path, capsys, monkeypatch):
+    ref = _emit(module, tmp_path, "sess-1")
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))  # record mode would read this
+    assert module.main([str(tmp_path) if a == "D" else a for a in order]) == 0
+    assert capsys.readouterr().out == ref + "\n"
+    assert [p.name for p in tmp_path.iterdir()] == ["sess-1.jsonl"]
+
+
+def test_mcp_put_shard_keeps_session_and_trace_ref(tmp_path, monkeypatch):
+    server = pytest.importorskip("spiritwriter_mcp.server")
+    monkeypatch.setattr(server, "store", ShardStore(tmp_path))
+    atoms = '[{"text": "Retry limit is 3"}]'
+    ref = f"chain:run-1#{HASH}"
+    first = server.put_shard(atoms_json=atoms, scope="p", session="run-1", trace_ref=ref)
+    second = server.put_shard(atoms_json=atoms, scope="p", session="run-2")
+    plain = server.put_shard(atoms_json=atoms, scope="p")
+    assert len({first["shard_id"], second["shard_id"], plain["shard_id"]}) == 3
+    stored = server.store.get(first["shard_id"])
+    assert (stored.session, stored.trace_ref) == ("run-1", ref)
+    assert server.store.get(plain["shard_id"]).session is None
 
 
 def test_colliding_file_names_do_not_borrow_another_sessions_ref(tmp_path):

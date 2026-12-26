@@ -62,8 +62,9 @@ _STATUS_MARKERS = {
     AtomStatus.ENDED: "NO LONGER TRUE: ",
 }
 
-# The "<" of anything that reads as an opening or closing shard wrapper.
-_SHARD_TAG_RE = re.compile(r"<(?=\s*/?\s*shard(?![\w-]))", re.IGNORECASE)
+# The "<" of anything that reads as an opening or closing shard wrapper. The
+# second \s* sits behind the "/": two adjacent ones backtrack quadratically.
+_SHARD_TAG_RE = re.compile(r"<(?=\s*(?:/\s*)?shard(?![\w-]))", re.IGNORECASE)
 
 # Control characters and Unicode line separators (tab is left alone).
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
@@ -346,16 +347,16 @@ class MemoryShard:
     @property
     def token_estimate(self) -> int:
         """Rough token count for hydration cost estimation."""
-        total_chars = sum(len(a.text) for a in self.atoms)
+        total_chars = sum(len(str(a.text)) for a in self.atoms)
         # Add overhead for structured fields
         for a in self.atoms:
             total_chars += len(a._marker()) + len(a._suffix())
             if a.entity:
-                total_chars += len(a.entity) + 10
+                total_chars += len(str(a.entity)) + 10
             if a.key:
-                total_chars += len(a.key) + 10
+                total_chars += len(str(a.key)) + 10
             if a.value:
-                total_chars += len(a.value) + 10
+                total_chars += len(str(a.value)) + 10
         return total_chars // 4  # rough char-to-token ratio
 
     def to_dict(self) -> dict[str, Any]:

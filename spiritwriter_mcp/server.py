@@ -128,6 +128,8 @@ def put_shard(
     origin: str = "mcp-client",
     decay_class: str = "stable",
     tags: str = "",
+    session: str = "",
+    trace_ref: str = "",
 ) -> dict:
     """Store a new shard.
 
@@ -142,6 +144,9 @@ def put_shard(
         origin: Agent/process that created this shard.
         decay_class: One of: permanent, stable, active, session, checkpoint.
         tags: Comma-separated tags (e.g. 'checkpoint,my-pipeline').
+        session: run_id of the session that learned this. Part of the
+                 shard_id, so two sessions keep two shards.
+        trace_ref: 'chain:<run_id>#<event hash>' of the exact trace event.
 
     Returns:
         Dict with shard_id and atom_count.
@@ -154,6 +159,8 @@ def put_shard(
         origin=origin,
         decay_class=DecayClass(decay_class),
         tags=[t.strip() for t in tags.split(",") if t.strip()],
+        session=session or None,
+        trace_ref=trace_ref or None,
     )
     ref = store.put(shard)
     return {

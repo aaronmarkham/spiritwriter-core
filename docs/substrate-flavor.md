@@ -97,8 +97,9 @@ Optional fields are omitted from serialized output when at their default.
 `shard_id` is the SHA-256 hex of the canonical JSON of `{atoms, scope,
 origin}`, plus `session` when set — *only* those fields. Everything else (timestamps,
 decay class, signatures, cap references) is envelope metadata, not
-content. Two shards with the same atoms/scope/origin collide
-intentionally — they're the same fact stated by the same agent.
+content. Two shards with the same atoms/scope/origin (and `session`, when
+set) collide intentionally — they're the same fact stated by the same
+agent.
 
 ```
 shard_id = sha256_hex(canonical_json({
