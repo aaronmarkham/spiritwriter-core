@@ -133,7 +133,11 @@ def put_shard(
 
     Args:
         atoms_json: JSON array of atom objects. Each atom needs at minimum
-                    {"text": "..."}. Optional: kind, entity, key, value.
+                    {"text": "..."}. Optional: kind, entity, key, value,
+                    confidence, qualifiers (list of short strings) and
+                    status ("denied" or "ended"). With entity, key and
+                    value set, hydration prints those and not text, so
+                    put any condition or negation in qualifiers or status.
         scope: Entitlement scope (e.g. 'project:csp', 'jobs:queued').
         origin: Agent/process that created this shard.
         decay_class: One of: permanent, stable, active, session, checkpoint.

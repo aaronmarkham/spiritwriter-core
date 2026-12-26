@@ -662,6 +662,7 @@ class ShardStore:
             decay_class=shard.decay_class,
             created_at=shard.created_at,
             trace_ref=shard.trace_ref,
+            session=shard.session,
             parent_shard_id=shard_id,  # link to original
             tags=shard.tags,
             meta=shard.meta,

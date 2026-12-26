@@ -18,6 +18,7 @@ from spiritwriter.fabric.shard import (
     MemoryShard,
     ShardAtom,
     ShardRef,
+    AtomStatus,
     generate_signing_keypair,
     pubkey_thumbprint,
 )
@@ -34,6 +35,9 @@ from spiritwriter.fabric.emitter import (
     events_by_signer,
     events_by_role,
     events_under_chain,
+    TraceRef,
+    parse_trace_ref,
+    latest_trace_ref,
 )
 from spiritwriter.fabric.crypto import (
     EncryptedShard, DecryptionError,
@@ -109,6 +113,10 @@ __all__ = [
     "MemoryShard",
     "ShardAtom",
     "ShardRef",
+    "AtomStatus",
+    "TraceRef",
+    "parse_trace_ref",
+    "latest_trace_ref",
     "generate_signing_keypair",
     "pubkey_thumbprint",
     "ShardStore",

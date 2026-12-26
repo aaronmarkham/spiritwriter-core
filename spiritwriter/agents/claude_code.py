@@ -36,6 +36,10 @@ tool input and then discarded) and, once the write succeeds, a
 produced gets a content-addressed identity without its content ever
 entering the trace.
 
+**Citing a session.** ``spiritwriter-claude-hook ref`` (or
+:func:`current_trace_ref`) prints the ref of the session's latest event,
+for a shard's ``trace_ref``; its run_id is the shard's ``session``.
+
 **Unknown input is kept, not rejected.** The hook payload format belongs
 to Claude Code and changes between versions. Unknown event types are
 recorded as ``hook_event`` with their raw ``hook_event_name``, missing
@@ -45,6 +49,7 @@ failure can never block the agent.
 
 from __future__ import annotations
 
+import argparse
 import difflib
 import hashlib
 import json
@@ -52,11 +57,11 @@ import os
 import re
 import shlex
 import sys
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from spiritwriter.audit.redact import DETECT_ONLY_PATTERNS, REDACT_PATTERNS
-from spiritwriter.fabric.emitter import TraceEmitter
+from spiritwriter.fabric.emitter import TraceEmitter, latest_trace_ref, parse_trace_ref
 from spiritwriter.fabric.shard import _canonical_json, _sha256
 
 MAIN_AGENT = "main"
@@ -67,6 +72,7 @@ WRITE_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 ARTIFACT_MAX_BYTES = 64 * 1024 * 1024  # larger files are not hashed (keeps each hook fast)
 DEFAULT_TRACE_DIR = os.path.join("~", ".spiritwriter", "claude-code", "traces")
 TRACE_DIR_ENV = "SPIRITWRITER_CLAUDE_CODE_TRACE_DIR"
+SESSION_ENV = "CLAUDE_CODE_SESSION_ID"  # Claude Code sets this for the commands it runs
 
 # Secret shapes common in agent sessions that the audit redactor's lists
 # don't cover. Summaries are allowlisted fields first; this is the
@@ -342,13 +348,96 @@ def record(payload: dict[str, Any], trace_dir: str | None = None, signer: Any | 
     return emitter.emit(event_type, **fields)
 
 
+def _records_agent(path: str, agent_id: str) -> bool:
+    """Whether a trace has events by, or a spawn of, this subagent."""
+    needle = json.dumps(agent_id, ensure_ascii=False).encode("utf-8")
+    with open(path, "rb") as f:
+        for line in f:
+            if needle not in line:
+                continue
+            try:
+                evt = json.loads(line)
+            except ValueError:  # a line still being written
+                continue
+            if agent_id in (evt.get("agent_id"), evt.get("child_agent_id")):
+                return True
+    return False
+
+
+def session_ref(session_id: str, own_trace: str) -> str | None:
+    """Latest ref for ``session_id``, whose own trace would be at ``own_trace``.
+
+    A subagent has no trace of its own (its events are in its parent's),
+    so an id with no file is looked up as an agent id in the other traces
+    beside it, newest first. Shared by the recorders.
+    """
+    ref = latest_trace_ref(own_trace)
+    if ref is not None:
+        # Two ids can sanitize to one file name; never hand out the other's ref.
+        return ref if parse_trace_ref(ref).run_id == session_id else None
+    if session_id == MAIN_AGENT:  # every trace has one
+        return None
+    try:
+        with os.scandir(os.path.dirname(own_trace)) as entries:
+            traces = sorted((e for e in entries if e.name.endswith(".jsonl")),
+                            key=lambda e: e.stat().st_mtime, reverse=True)
+    except FileNotFoundError:
+        return None
+    for entry in traces:
+        if _records_agent(entry.path, session_id):
+            return latest_trace_ref(entry.path)
+    return None
+
+
+def current_trace_ref(session_id: str | None = None, trace_dir: str | None = None) -> str | None:
+    """The ref of the latest recorded event in a session, for a shard's ``trace_ref``.
+
+    ``session_id`` defaults to ``CLAUDE_CODE_SESSION_ID``. A subagent's id
+    resolves to its parent session. ``trace_dir`` must match the hook's
+    ``--dir`` if it has one. Returns None when there is no id or nothing
+    was recorded for it.
+    """
+    session_id = session_id or os.environ.get(SESSION_ENV, "").strip()
+    if not session_id:
+        return None
+    return session_ref(session_id, trace_path(session_id, trace_dir))
+
+
+def run_ref(argv: list[str], prog: str, env_var: str,
+            lookup: Callable[[str | None, str | None], str | None]) -> int:
+    """``<prog> ref [SESSION_ID] [--dir DIR]``: print a session's current trace ref."""
+    parser = argparse.ArgumentParser(prog=f"{prog} ref", description="Print a session's current trace ref.")
+    parser.add_argument("session_id", nargs="?", help=f"session or subagent id (default: ${env_var})")
+    parser.add_argument("--dir", help="trace directory, if the hook uses a non-default one")
+    args = parser.parse_args(argv)
+    session_id = args.session_id or os.environ.get(env_var, "").strip()
+    if not session_id:
+        print(f"{prog} ref: no session id; pass one or set {env_var}", file=sys.stderr)
+        return 1
+    try:
+        ref = lookup(session_id, args.dir)
+    except (OSError, ValueError) as exc:
+        print(f"{prog} ref: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    if ref is None:
+        print(f"{prog} ref: nothing recorded for session {session_id}", file=sys.stderr)
+        return 1
+    print(ref)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """``spiritwriter-claude-hook [--dir DIR]``: record the hook payload on stdin.
 
-    Always returns 0 and writes nothing to stdout, so it can't block or
+    ``spiritwriter-claude-hook ref [SESSION_ID] [--dir DIR]`` instead prints the
+    session's current trace ref, and returns 1 if there is none.
+
+    When recording, always returns 0 and writes nothing to stdout, so it can't block or
     steer the agent. Failures go to stderr as one line.
     """
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "ref":
+        return run_ref(args[1:], "spiritwriter-claude-hook", SESSION_ENV, current_trace_ref)
     trace_dir = None
     if "--dir" in args:
         i = args.index("--dir")

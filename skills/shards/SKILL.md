@@ -78,6 +78,21 @@ shard = MemoryShard(
 )
 ```
 
+### Conditions and denials
+
+Hydration prints `entity.key = value`, not `text`. Put conditions in `qualifiers` and negations in `status`, or they are lost:
+
+```python
+ShardAtom("Retries are off, but only in staging", AtomKind.FACT, "api", "retries", "off",
+          qualifiers=["staging only"])           # api.retries = off (staging only)
+ShardAtom("The v1 endpoint was removed", AtomKind.FACT, "api", "endpoint", "v1",
+          status="ended")                        # NO LONGER TRUE: api.endpoint = v1
+```
+
+### Citing your session
+
+Set `trace_ref` to the current ref and `session` to its run_id, so another session that learns the same thing gets its own shard. Get the ref with `spiritwriter-claude-hook ref` (or `spiritwriter-kiro-hook ref`); see `docs/memory-shards.md`.
+
 ### Store and retrieve
 
 ```python
@@ -190,7 +205,7 @@ shard-directory/
 ## Key Properties
 
 - **Immutable**: Content changes produce a new shard with a new ID
-- **Content-addressed**: SHA-256 of (atoms + scope + origin). Same content = same ID. Dedup is free.
+- **Content-addressed**: SHA-256 of (atoms + scope + origin, plus session if set). Same content = same ID. Dedup is free.
 - **File-based**: No database required. Git-style object layout.
 - **Network-ready**: Optional IPFS resolver for L2 fallback. See `skills/network/SKILL.md`.
 - **Pull-based**: Agents get refs (pointers), not content. They pull what they need.

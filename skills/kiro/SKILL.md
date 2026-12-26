@@ -30,6 +30,14 @@ Traces: `~/.spiritwriter/kiro/traces/<session_id>.jsonl` (`--dir`, `SPIRITWRITER
 | `SessionEnd` | `session_ended` |
 | anything else | `hook_event` |
 
+## Citing a session
+
+```bash
+spiritwriter-kiro-hook ref <session_id>   # or no id, if KIRO_SESSION_ID is set
+```
+
+Prints `chain:<run_id>#<event hash>` for the latest recorded event (`--dir` as in the hook), and exits 1 if nothing was recorded. Use it as a shard's `trace_ref`, and its run_id as the shard's `session`. A child conversation's id resolves to the root session. From Python: `kiro.current_trace_ref()`.
+
 ## Raw capture
 
 `SPIRITWRITER_KIRO_RAW=1` (or `--raw`) appends the redacted stdin JSON, trigger and `USER_PROMPT` presence to `~/.spiritwriter/kiro/raw-capture.jsonl` (`SPIRITWRITER_KIRO_RAW_FILE`). Use it to learn the undocumented `PostToolUse`, `Stop` and `SessionEnd` fields. Prompt text only with `SPIRITWRITER_KIRO_RAW_PROMPTS=1`, redacted.

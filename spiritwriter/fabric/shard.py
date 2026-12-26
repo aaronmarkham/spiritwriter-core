@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -47,6 +48,47 @@ class AtomKind(str, Enum):
     CONTEXT = "context"       # Freeform contextual knowledge
     CHECKPOINT = "checkpoint"  # Pre-flight state snapshot
     INSTRUCTION = "instruction"  # How to do things (skills, workflows, commands)
+
+
+class AtomStatus(str, Enum):
+    """Marks an atom that must not be read as a current claim."""
+    DENIED = "denied"  # this is not true
+    ENDED = "ended"    # this was true and no longer is
+
+
+# Printed in front of the statement, so it is read before the claim is.
+_STATUS_MARKERS = {
+    AtomStatus.DENIED: "NOT TRUE: ",
+    AtomStatus.ENDED: "NO LONGER TRUE: ",
+}
+
+# The "<" of anything that reads as an opening or closing shard wrapper.
+_SHARD_TAG_RE = re.compile(r"<(?=\s*/?\s*shard(?![\w-]))", re.IGNORECASE)
+
+# Control characters and Unicode line separators (tab is left alone).
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _escape_control(match: re.Match) -> str:
+    c = match.group(0)
+    return {"\n": "\\n", "\r": "\\r"}.get(c, f"\\u{ord(c):04x}")
+
+
+def _one_line(value: Any) -> str:
+    """A field as it may appear in hydrated output: one line, no wrapper tags."""
+    return _SHARD_TAG_RE.sub("&lt;", _CONTROL_RE.sub(_escape_control, str(value)))
+
+
+def _block(value: Any) -> str:
+    """Free text for hydrated output. Line breaks are kept, but continuation
+    lines are indented so none of them can pass for a new atom."""
+    return "\n  ".join(_SHARD_TAG_RE.sub("&lt;", str(value)).splitlines())
+
+
+def _attribute(value: Any) -> str:
+    """A scope or tag inside a quoted attribute of the <shard> wrapper."""
+    text = _CONTROL_RE.sub(_escape_control, str(value))
+    return text.replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _canonical_json(obj: Any) -> bytes:
@@ -116,6 +158,10 @@ class ShardAtom:
     Atoms are the smallest unit of retrievable knowledge.
     Structured atoms have entity/key/value for exact lookup.
     All atoms have text for embedding/FTS.
+
+    A structured atom hydrates as ``entity.key = value``, without its
+    ``text``. Anything that limits or reverses the statement therefore
+    belongs in ``qualifiers`` or ``status``, which are always printed.
     """
     text: str
     kind: AtomKind = AtomKind.CONTEXT
@@ -124,17 +170,41 @@ class ShardAtom:
     value: str | None = None
     confidence: float = 1.0
     source_ref: str | None = None  # trace event_id or doc reference
+    qualifiers: list[str] = field(default_factory=list)  # e.g. "only when hour is noon"
+    status: AtomStatus | None = None  # denied or ended; None means it is claimed
+
+    def __post_init__(self) -> None:
+        # A bare string would otherwise become one qualifier per character.
+        if isinstance(self.qualifiers, str):
+            raise TypeError("qualifiers must be a list of strings, not a string")
+        self.qualifiers = list(self.qualifiers or [])
+        for q in self.qualifiers:
+            if not isinstance(q, str):
+                raise TypeError(f"qualifier must be a string, got {type(q).__name__}")
+            if not q.strip():
+                raise ValueError("qualifier must not be blank")
+        if self.status is not None:
+            self.status = AtomStatus(self.status)
 
     @property
     def content_hash(self) -> str:
-        """Content address of this atom."""
-        return _sha256(_canonical_json({
+        """Content address of this atom.
+
+        ``qualifiers`` and ``status`` are covered when set and left out
+        when not, so atoms without them keep their earlier hashes.
+        """
+        payload: dict[str, Any] = {
             "text": self.text,
             "kind": self.kind.value,
             "entity": self.entity,
             "key": self.key,
             "value": self.value,
-        }))
+        }
+        if self.qualifiers:
+            payload["qualifiers"] = self.qualifiers
+        if self.status is not None:
+            payload["status"] = self.status.value
+        return _sha256(_canonical_json(payload))
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -151,6 +221,10 @@ class ShardAtom:
             d["confidence"] = self.confidence
         if self.source_ref is not None:
             d["source_ref"] = self.source_ref
+        if self.qualifiers:
+            d["qualifiers"] = list(self.qualifiers)
+        if self.status is not None:
+            d["status"] = self.status.value
         return d
 
     @classmethod
@@ -163,7 +237,23 @@ class ShardAtom:
             value=d.get("value"),
             confidence=d.get("confidence", 1.0),
             source_ref=d.get("source_ref"),
+            qualifiers=d.get("qualifiers", []),
+            status=d.get("status"),
         )
+
+    def _marker(self) -> str:
+        """Status marker printed before the statement, or ""."""
+        return _STATUS_MARKERS[self.status] if self.status is not None else ""
+
+    def _suffix(self) -> str:
+        """Qualifiers and sub-1.0 confidence printed after the statement, or ""."""
+        notes = [_one_line(q) for q in self.qualifiers]
+        # Atoms loaded from JSON may carry null or a string here; neither may
+        # break hydration, and a string is shown rather than guessed at.
+        c = self.confidence
+        if c is not None and not (isinstance(c, (int, float)) and c >= 1.0):
+            notes.append(f"confidence {_one_line(c)}")
+        return f" ({'; '.join(notes)})" if notes else ""
 
 
 @dataclass
@@ -218,16 +308,29 @@ class MemoryShard:
     signature: str | None = None         # hex Ed25519 signature over signing_payload()
     created_by: str | None = None        # sha256 hex thumbprint of signer pubkey
     cap_id: str | None = None            # reference to the capability that authorized this
+    # run_id of the trace this was learned in. Part of shard_id when set, unlike
+    # trace_ref, so two sessions that learn the same thing keep two shards.
+    session: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.session is not None:
+            if not isinstance(self.session, str):
+                raise TypeError(f"session must be a string, got {type(self.session).__name__}")
+            if not self.session:
+                raise ValueError("session must not be empty; use None for no session")
 
     @property
     def shard_id(self) -> str:
-        """Content address — deterministic hash of atoms + scope + origin."""
-        payload = _canonical_json({
+        """Content address — deterministic hash of atoms + scope + origin,
+        plus session when set."""
+        content: dict[str, Any] = {
             "atoms": [a.to_dict() for a in self.atoms],
             "scope": self.scope,
             "origin": self.origin,
-        })
-        return _sha256(payload)
+        }
+        if self.session is not None:
+            content["session"] = self.session
+        return _sha256(_canonical_json(content))
 
     @property
     def ref(self) -> ShardRef:
@@ -246,6 +349,7 @@ class MemoryShard:
         total_chars = sum(len(a.text) for a in self.atoms)
         # Add overhead for structured fields
         for a in self.atoms:
+            total_chars += len(a._marker()) + len(a._suffix())
             if a.entity:
                 total_chars += len(a.entity) + 10
             if a.key:
@@ -264,6 +368,8 @@ class MemoryShard:
             "decay_class": self.decay_class.value,
             "created_at": self.created_at,
         }
+        if self.session is not None:
+            d["session"] = self.session
         if self.trace_ref:
             d["trace_ref"] = self.trace_ref
         if self.parent_shard_id:
@@ -305,6 +411,7 @@ class MemoryShard:
             signature=d.get("signature"),
             created_by=d.get("created_by"),
             cap_id=d.get("cap_id"),
+            session=d.get("session"),
         )
         # Verify content address if provided
         stored_id = d.get("shard_id")
@@ -330,7 +437,7 @@ class MemoryShard:
         invalidate the signature.
 
         shard_id stays in the signed payload — it's recomputed in
-        to_dict() from {atoms, scope, origin}, so the signature ends
+        to_dict() from {atoms, scope, origin, session}, so the signature ends
         up binding the content address to the envelope.
         """
         d = self.to_dict()
@@ -406,24 +513,54 @@ class MemoryShard:
         Full XML-tagged format with atom kind labels. Use this when
         the consuming agent parses structured context.
 
+        One entry per atom, by shape (first match wins):
+
+        - ``INSTRUCTION`` kind: ``- **key**: text``, or ``- text``
+        - entity, key and value: ``- [kind] entity.key = value``
+        - entity and key: ``- [kind] entity.key: text``
+        - anything else: ``- [kind] text``
+
+        Every shape also prints ``status`` before the statement
+        (``NOT TRUE:`` or ``NO LONGER TRUE:``), and after it the
+        ``qualifiers`` and any ``confidence`` below 1.0, as
+        ``(only when hour is noon; confidence 0.4)``.
+
+        **Not printed:** ``text`` when the value is (entity, key and
+        value), ``entity`` and ``key`` on a freeform entry, ``value``
+        on an instruction, ``source_ref``, and every shard field except
+        ``scope`` and the first tag.
+
+        Fields are kept from forging entries or the wrapper: line breaks
+        in an entity, key, value, qualifier, scope or tag print as
+        ``\\n``; continuation lines of ``text`` are indented; a ``<`` that
+        would open or close ``<shard>`` prints as ``&lt;``.
+
         For token-constrained scenarios, use hydrate_compact() instead.
         """
         lines = []
         for atom in self.atoms:
+            mark, notes = atom._marker(), atom._suffix()
             if atom.kind == AtomKind.INSTRUCTION:
                 # Instructions render as actionable steps
                 if atom.key:
-                    lines.append(f"- **{atom.key}**: {atom.text}")
+                    body = f"**{_one_line(atom.key)}**: {_block(atom.text)}"
                 else:
-                    lines.append(f"- {atom.text}")
-            elif atom.entity and atom.key and atom.value:
-                lines.append(f"- [{atom.kind.value}] {atom.entity}.{atom.key} = {atom.value}")
+                    body = _block(atom.text)
+                lines.append(f"- {mark}{body}{notes}")
+                continue
+            if atom.entity and atom.key and atom.value:
+                body = f"{_one_line(atom.entity)}.{_one_line(atom.key)} = {_one_line(atom.value)}"
             elif atom.entity and atom.key:
-                lines.append(f"- [{atom.kind.value}] {atom.entity}.{atom.key}: {atom.text}")
+                body = f"{_one_line(atom.entity)}.{_one_line(atom.key)}: {_block(atom.text)}"
             else:
-                lines.append(f"- [{atom.kind.value}] {atom.text}")
+                body = _block(atom.text)
+            lines.append(f"- [{atom.kind.value}] {mark}{body}{notes}")
         scope_label = self.tags[0] if self.tags else self.scope
-        return f"<shard scope=\"{self.scope}\" label=\"{scope_label}\">\n" + "\n".join(lines) + "\n</shard>"
+        return (
+            f"<shard scope=\"{_attribute(self.scope)}\" label=\"{_attribute(scope_label)}\">\n"
+            + "\n".join(lines)
+            + "\n</shard>"
+        )
 
     def hydrate_compact(self) -> str:
         """Render this shard as minimal key=value pairs.
@@ -432,19 +569,39 @@ class MemoryShard:
         Roughly 40-60% fewer characters than hydrate_context(),
         depending on atom structure.
 
+        One entry per atom, by shape (first match wins):
+
+        - entity, key and value: ``entity.key=value``
+        - key and value: ``key=value``
+        - key: ``key: text``
+        - anything else: ``text``
+
+        Every shape also prints ``status`` before the statement
+        (``NOT TRUE:`` or ``NO LONGER TRUE:``), and after it the
+        ``qualifiers`` and any ``confidence`` below 1.0, as
+        ``(only when hour is noon; confidence 0.4)``.
+
+        **Not printed:** ``text`` when the value is, ``entity`` without
+        both a key and a value, the atom ``kind``, ``source_ref``, and
+        every shard field, scope and tags included.
+
+        Line breaks and ``<shard>`` tags are neutralized as in
+        hydrate_context().
+
         Use this in token-constrained contexts where every token
         counts (large context assembly, budget-limited agents).
         """
         lines = []
         for atom in self.atoms:
             if atom.entity and atom.key and atom.value:
-                lines.append(f"{atom.entity}.{atom.key}={atom.value}")
+                body = f"{_one_line(atom.entity)}.{_one_line(atom.key)}={_one_line(atom.value)}"
             elif atom.key and atom.value:
-                lines.append(f"{atom.key}={atom.value}")
+                body = f"{_one_line(atom.key)}={_one_line(atom.value)}"
             elif atom.key:
-                lines.append(f"{atom.key}: {atom.text}")
+                body = f"{_one_line(atom.key)}: {_block(atom.text)}"
             else:
                 # Freeform text — entity (if any) is intentionally dropped
                 # since there's no key to anchor it. The text alone is the content.
-                lines.append(atom.text)
+                body = _block(atom.text)
+            lines.append(f"{atom._marker()}{body}{atom._suffix()}")
         return "\n".join(lines)

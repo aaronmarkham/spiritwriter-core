@@ -85,7 +85,9 @@ from spiritwriter.agents.claude_code import (
     _text_receipt,
     _url_summary,
     artifact_receipt,
+    run_ref,
     scrub,
+    session_ref,
 )
 from spiritwriter.fabric.emitter import TraceEmitter, fcntl
 
@@ -632,6 +634,19 @@ def record(
                 fields.update(tool_use_id=secrets.token_hex(8), tool_use_id_synthesized=True)
             return emitter.emit(event_type, **fields)
     return emitter.emit(event_type, **fields)
+
+
+def current_trace_ref(session_id: str | None = None, trace_dir: str | None = None) -> str | None:
+    """The ref of the latest recorded event in a session, for a shard's ``trace_ref``.
+
+    ``session_id`` defaults to ``KIRO_SESSION_ID``, the root conversation id. A child
+    conversation's id resolves to the root session that recorded it. Returns None when
+    there is no id or nothing was recorded for it.
+    """
+    session_id = session_id or kiro_root_session()
+    if not session_id:
+        return None
+    return session_ref(session_id, trace_path(session_id, trace_dir))
 
 
 # === Synthesized tool call ids ============================================
@@ -1240,7 +1255,9 @@ def run_toggle(action: str, argv: list[str], out: Any = None) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``spiritwriter-kiro-hook [install ...]``.
+    """``spiritwriter-kiro-hook [install ... | on | off | status | ref ...]``.
+
+    ``ref [SESSION_ID] [--dir DIR]`` prints a session's current trace ref.
 
     Without a subcommand: record the hook payload on stdin (always exits 0, prints nothing).
     Options: ``--event NAME`` (trigger, used when the payload lacks ``hook_event_name``),
@@ -1251,6 +1268,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_install(args[1:])
     if args and args[0] in ("on", "off", "status"):
         return run_toggle(args[0], args[1:])
+    if args and args[0] == "ref":
+        return run_ref(args[1:], "spiritwriter-kiro-hook", KIRO_SESSION_ENV, current_trace_ref)
     return run_hook(args)
 
 
