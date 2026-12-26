@@ -9,10 +9,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 
 try:
     import fcntl
@@ -168,8 +169,8 @@ class TraceEmitter:
 
         Format: ``chain:<run_id>#<last_event_hash>``. Drop into
         :attr:`MemoryShard.trace_ref` when producing a shard during a
-        traced operation — parsing the ref later answers "which trace
-        event was this shard emitted under?"
+        traced operation — :func:`parse_trace_ref` later answers "which
+        trace event was this shard emitted under?"
 
         Returns None before the first emit() call.
         """
@@ -434,6 +435,70 @@ def _last_event_hash(f: Any) -> str | None:
     if not h:
         raise TraceChainError(f"{getattr(f, 'name', 'trace file')}: last line is not a hashed trace event")
     return h
+
+
+# === Trace refs =============================================================
+#
+# ``chain:<run_id>#<event hash>``, as current_trace_ref() writes it.
+
+_TRACE_REF_RE = re.compile(r"chain:([^\x00-\x1f\x7f-\x9f\u2028\u2029]+)#([0-9a-f]{64})")
+
+
+class TraceRef(NamedTuple):
+    """The parts of a trace ref. ``str()`` gives the ref back."""
+    run_id: str
+    event_hash: str
+
+    def __str__(self) -> str:
+        return f"chain:{self.run_id}#{self.event_hash}"
+
+
+def parse_trace_ref(ref: str) -> TraceRef:
+    """Read ``chain:<run_id>#<event hash>`` into its parts.
+
+    Raises ValueError for anything else: a non-string, a missing or
+    empty part, a hash that isn't 64 lowercase hex characters, a run_id
+    with control characters, or text around the ref. A ``run_id`` may
+    itself contain ``#``; the hash follows the last one.
+
+    This checks the form only, not that the event exists.
+    """
+    match = _TRACE_REF_RE.fullmatch(ref) if isinstance(ref, str) else None
+    if match is None:
+        raise ValueError(f"not a trace ref (chain:<run_id>#<event hash>): {ref!r}")
+    return TraceRef(*match.groups())
+
+
+def latest_trace_ref(path: str) -> str | None:
+    """The ref of the last complete event in the trace file at ``path``.
+
+    Unlike :meth:`TraceEmitter.current_trace_ref` this reads the file, so
+    it works from a process that didn't write the trace. A final line
+    still being written is ignored. Returns None if the file is missing
+    or has no complete event. Raises TraceChainError if the last complete
+    line isn't a hashed trace event.
+    """
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        return None
+    with f:
+        f.seek(0, os.SEEK_END)
+        pos, tail = f.tell(), b""
+        # Read backwards until the last complete line is whole.
+        while pos > 0 and tail.count(b"\n") < 2:
+            step = min(4096, pos)
+            pos -= step
+            f.seek(pos)
+            tail = f.read(step) + tail
+    lines = tail.split(b"\n")
+    if len(lines) < 2:
+        return None
+    try:
+        evt = json.loads(lines[-2])
+        return str(parse_trace_ref(f"chain:{evt['run_id']}#{evt['hash']}"))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise TraceChainError(f"{path}: last line is not a hashed trace event") from exc
 
 
 # === Following a trace ======================================================

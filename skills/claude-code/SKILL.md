@@ -90,6 +90,15 @@ for evt, offset in follow_events(path):   # live
     assert v.feed(evt)
 ```
 
+## Citing a Session
+
+```bash
+spiritwriter-claude-hook ref                    # current session (CLAUDE_CODE_SESSION_ID)
+spiritwriter-claude-hook ref <id> --dir DIR     # a session or subagent id; --dir as in the hook
+```
+
+Prints `chain:<run_id>#<event hash>` for the latest recorded event, and exits 1 if nothing was recorded. Use it as a shard's `trace_ref`, and its run_id as the shard's `session`. A subagent's id resolves to its parent's session. From Python: `claude_code.current_trace_ref()`.
+
 ## Python API
 
 ```python

@@ -23,6 +23,7 @@ Content-addressed bundle of knowledge atoms.
 | `meta` | `dict[str, Any]` | `{}` | Application metadata |
 | `last_checked` | `str \| None` | `None` | Last verification timestamp |
 | `check_count` | `int` | `0` | Verification cycle count |
+| `session` | `str \| None` | `None` | `run_id` of the trace it was learned in; part of `shard_id` when set |
 
 **Properties:**
 - `shard_id: str` — SHA-256 content address (deterministic)
@@ -36,6 +37,9 @@ Content-addressed bundle of knowledge atoms.
 - `from_json(raw) -> MemoryShard` — From JSON string
 - `get_atom(key) -> ShardAtom | None` — Find atom by key
 - `hydrate_context() -> str` — Render as injectable XML-tagged context
+- `hydrate_compact() -> str` — Render as minimal key=value lines
+
+Both print `status`, `qualifiers` and `confidence` below 1.0. See [memory-shards.md](memory-shards.md#hydration--turning-shards-into-prompt-context) for what each leaves out.
 
 #### `ShardAtom`
 
@@ -50,9 +54,11 @@ Single knowledge atom.
 | `value` | `str \| None` | `None` | Structured field value |
 | `confidence` | `float` | `1.0` | Extraction confidence (0.0-1.0) |
 | `source_ref` | `str \| None` | `None` | Trace event ID or doc reference |
+| `qualifiers` | `list[str]` | `[]` | Conditions or caveats, always hydrated |
+| `status` | `AtomStatus \| None` | `None` | `DENIED` or `ENDED`: not a current claim |
 
 **Properties:**
-- `content_hash: str` — SHA-256 of (text, kind, entity, key, value)
+- `content_hash: str` — SHA-256 of (text, kind, entity, key, value, and `qualifiers` / `status` when set)
 
 #### `ShardRef`
 

@@ -58,7 +58,8 @@ Optional fields are omitted from serialized output when at their default.
   "shard_id":       "<sha256 hex>",
 
   // Optional content-related
-  "trace_ref":      "chain:abc#42" | null,
+  "trace_ref":      "chain:<run_id>#<event hash>" | null,
+  "session":        "<run_id>" | null,              // in shard_id when set
   "parent_shard_id": "<previous version's shard_id>" | null,
   "tags":           ["..."],
   "meta":           {},
@@ -85,23 +86,27 @@ Optional fields are omitted from serialized output when at their default.
   "key":          "location" | null,
   "value":        "Kobe, Japan" | null,
   "confidence":   1.0,                           // omitted when 1.0
-  "source_ref":   "trace:abc123" | null
+  "source_ref":   "trace:abc123" | null,
+  "qualifiers":   ["only when hour is noon"],    // omitted when empty
+  "status":       "denied" | "ended"             // omitted when unset
 }
 ```
 
 ### 2.1 Computing `shard_id`
 
 `shard_id` is the SHA-256 hex of the canonical JSON of `{atoms, scope,
-origin}` — *only* those three fields. Everything else (timestamps,
+origin}`, plus `session` when set — *only* those fields. Everything else (timestamps,
 decay class, signatures, cap references) is envelope metadata, not
-content. Two shards with the same atoms/scope/origin collide
-intentionally — they're the same fact stated by the same agent.
+content. Two shards with the same atoms/scope/origin (and `session`, when
+set) collide intentionally — they're the same fact stated by the same
+agent.
 
 ```
 shard_id = sha256_hex(canonical_json({
   "atoms":  [...],
   "scope":  "...",
-  "origin": "..."
+  "origin": "...",
+  "session": "..."      // key left out entirely when unset
 }))
 ```
 
@@ -227,7 +232,8 @@ Given a produced shard `s`, its cap chain `chain[0..n]` (root → leaf),
 and the substrate's trust roots `root_pubkeys`:
 
 ```
-1. Recompute s.shard_id from canonical_json({atoms, scope, origin}).
+1. Recompute s.shard_id from canonical_json({atoms, scope, origin})
+   (with session too, if s has one).
    If it doesn't match s["shard_id"], reject.
 
 2. Verify the cap chain (root to leaf):

@@ -78,9 +78,31 @@ The kind isn't decorative. It changes how hydration renders the atom and signals
 
 Rule of thumb: if a future agent needs to *act* on this knowledge, use `CONVENTION` or `INSTRUCTION`. If it needs to *recall* a value, use `FACT`. If the choice has a story behind it, use `DECISION`.
 
+### Conditions, disputes and denials
+
+A structured atom hydrates as `entity.key = value`, without its `text`. So anything that limits or reverses the statement must not live only in `text`:
+
+```python
+from spiritwriter.fabric import AtomStatus
+
+ShardAtom("The door is open, but only at noon. Two observers disagree.",
+          AtomKind.FACT, "Harrow", "door", "open",
+          confidence=0.4, qualifiers=["only when hour is noon", "disputed"])
+# - [fact] Harrow.door = open (only when hour is noon; disputed; confidence 0.4)
+
+ShardAtom("Harrow no longer has a river", AtomKind.FACT, "Harrow", "has", "river",
+          status=AtomStatus.ENDED)
+# - [fact] NO LONGER TRUE: Harrow.has = river
+```
+
+- `qualifiers` — short strings, always printed after the statement.
+- `status` — `AtomStatus.ENDED` for something that was true and isn't now (`NO LONGER TRUE:`), `AtomStatus.DENIED` for something that isn't true (`NOT TRUE:`). Leave it unset for a claim.
+
+Nothing infers these from `text`; the producer sets them.
+
 ### Atom content addressing
 
-Each atom has its own hash, computed from its semantic fields only (text, kind, entity, key, value). `confidence` and `source_ref` are not part of the address — two agents can produce the same atom with different confidence levels and still dedup.
+Each atom has its own hash, computed from its semantic fields only (text, kind, entity, key, value, plus `qualifiers` and `status` when set). `confidence` and `source_ref` are not part of the atom's address — two agents can produce the same atom with different confidence levels and still dedup atoms. (The `shard_id` below is computed from the whole serialized atom, so there they do count.)
 
 ```python
 print(fact.content_hash)  # SHA-256 hex digest
@@ -107,7 +129,7 @@ The first tag is special: it becomes `ref.label` and the `label` attribute on th
 
 ### What's in the shard_id
 
-The shard ID is `sha256(canonical_json(atoms + scope + origin))`. That's it.
+The shard ID is `sha256(canonical_json(atoms + scope + origin))`, plus `session` when it is set. That's it.
 
 ```python
 shard2 = MemoryShard(
@@ -118,9 +140,27 @@ shard2 = MemoryShard(
 assert shard.shard_id == shard2.shard_id    # different created_at, same ID
 ```
 
-What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms+scope+origin are the same shard regardless of when or how they were minted.
+What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms+scope+origin (and `session`, when set) are the same shard regardless of when or how they were minted.
 
 This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today, and a network of agents converges on a single object instead of a swarm of near-duplicates.
+
+### Which session learned it
+
+`trace_ref` is not in the ID, so without more, two sessions that learn the same thing produce one shard and only the first one's link is kept. Set `session` to the trace's `run_id` to keep both:
+
+```python
+from spiritwriter.agents.claude_code import current_trace_ref
+from spiritwriter.fabric import parse_trace_ref
+
+ref = current_trace_ref()   # None if nothing was recorded
+shard = MemoryShard(
+    atoms=[fact], scope="project:myproject", origin="agent:claude",
+    trace_ref=ref,                                            # the exact event
+    session=parse_trace_ref(ref).run_id if ref else None,     # part of shard_id
+)
+```
+
+The store does not index shards by session, or answer "which sessions have said this?". To ask that, compare shards by scope, origin and `[a.content_hash for a in shard.atoms]`, and collect their `session`s.
 
 ### DecayClass — how long shards live
 
@@ -207,6 +247,19 @@ Instructions render as actionable bullets instead of bracketed kind labels:
 ```xml
 - **startup_step_1**: Run 'alembic upgrade head' before starting the app
 ```
+
+Both formats print `status` before the statement, and `qualifiers` and any `confidence` below 1.0 after it.
+
+| Not printed | `hydrate_context()` | `hydrate_compact()` |
+|---|---|---|
+| `text`, when entity, key and value are all set | dropped | dropped (also with only key and value) |
+| `entity` without both a key and a value | dropped on freeform entries | dropped |
+| `value` on an `INSTRUCTION` atom | dropped | shown if it has a key |
+| atom `kind` | shown, except on instructions | dropped |
+| shard `scope` and first tag | shown on the wrapper | dropped |
+| `source_ref`, `trace_ref`, `session`, `origin`, other shard fields | dropped | dropped |
+
+No field can forge another entry or close the wrapper: line breaks in an entity, key, value, qualifier, scope or tag print as `\n`, continuation lines of `text` are indented, and a `<` that would open or close `<shard>` prints as `&lt;`. This protects the structure only; it does not make the content trustworthy as instructions.
 
 For token-constrained contexts, `hydrate_compact()` strips the XML wrapper and atom kinds — typically 40-60% fewer characters depending on atom shape (a 3-atom mixed shard measures around 50%). Use it when assembling large multi-shard contexts under a tight budget.
 

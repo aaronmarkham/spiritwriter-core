@@ -200,7 +200,23 @@ shard = MemoryShard(
 shard.sign(worker_private_key)
 ```
 
-`current_trace_ref()` returns `"chain:<run_id>#<last_event_hash>"` — a stable pointer to the most recent event. Parse the ref to answer "which trace event was this shard emitted under?"
+`current_trace_ref()` returns `"chain:<run_id>#<last_event_hash>"` — a stable pointer to the most recent event. Parse the ref to answer "which trace event was this shard emitted under?":
+
+```python
+from spiritwriter.fabric import parse_trace_ref, latest_trace_ref
+
+run_id, event_hash = parse_trace_ref(shard.trace_ref)   # ValueError if malformed
+latest_trace_ref("/tmp/traces/builder-2.jsonl")         # ref of a trace file written elsewhere
+```
+
+`trace_ref` is not part of `shard_id`. To keep the same knowledge from two sessions apart, also set `session=run_id` (see [memory-shards.md](memory-shards.md#which-session-learned-it)).
+
+For sessions recorded by the Claude Code or Kiro hooks, ask the recorder instead of reading the trace by hand:
+
+```bash
+spiritwriter-claude-hook ref                 # session from CLAUDE_CODE_SESSION_ID
+spiritwriter-kiro-hook ref <session_id>      # or from KIRO_SESSION_ID
+```
 
 Once events carry cap context, four filter helpers turn the log into a queryable provenance store:
 
