@@ -170,10 +170,24 @@ def test_a_signed_record_is_not_lost_to_a_copy_without_the_signature(tmp_path):
     broken = {**record.to_dict(), "signature": "00" * 64}
     for i, bad in enumerate((stripped, forged.to_dict(), broken, {**broken, "signature": "not hex"})):
         store = ShardStore(tmp_path / str(i))
-        store.put(_fact())
         store.put(MemoryShard.from_dict(bad))
-        got = store.get(store.attest(ref, "ann", private_key=private).shard_id)
-        assert got.shard_id == record.shard_id and got.verify(public)
+        store.put(record, trusted_keys=[public])
+        assert store.get(record.shard_id).verify(public)
+        store.put(MemoryShard.from_dict(bad), trusted_keys=[public])  # and it can't be pushed out again
+        assert store.get(record.shard_id).verify(public)
+
+
+def test_each_signed_record_is_its_own(tmp_path):
+    """So that an old one can't take back something said later, in another store."""
+    private, public = generate_signing_keypair()
+    one, two = ShardStore(tmp_path / "1"), ShardStore(tmp_path / "2")
+    ref = one.put(_fact())
+    two.put(_fact())
+    one.attest(ref, "ann", status="ended", private_key=private)
+    took_back = one.get(one.attest(ref, "ann", private_key=private).shard_id)
+    two.attest(ref, "ann", status="ended", private_key=private)
+    two.put(took_back)
+    assert two.vouched_by(_fact(), [public]) is None
 
 
 @pytest.mark.parametrize("nobody", [None, "", "  "])

@@ -140,7 +140,9 @@ Content-addressed shard storage.
 - `unseal_and_get(shard_id, owner_private_key) -> MemoryShard` — Retrieve + unseal
 
 **Entitlement:**
-- `hydrate_with_entitlement(token) -> str` — Validate + decrypt + render
+- `hydrate_with_entitlement(token, *, trusted_keys=None) -> str` — Validate + decrypt + render. With `trusted_keys`, refuse any shard none of them stands behind
+- `read_entitled(token, shard_id, *, trusted_keys=None) -> MemoryShard | None` — One of its shards, with the same checks
+- `vouched_by(shard, trusted_keys) -> bytes | None` — The first of these keys that signed the shard, or signed an attestation for it
 
 **Maintenance:**
 - `prune_expired() -> int` — Remove expired shards
@@ -220,6 +222,12 @@ NaCl sealed-box encrypted shard.
 **Seal/Unseal (shards):**
 - `seal_shard(shard, owner_pubkey) -> SealedShard`
 - `unseal_shard(sealed, owner_private_key) -> MemoryShard` — Raises `UnsealError`
+
+**Tokens for one agent (`spiritwriter.fabric.delivery`):**
+- `key_card(agent, opening_key, private_key) -> MemoryShard` — Signed statement of which X25519 key an agent opens things with
+- `opening_key(card, public_key, *, store=None) -> bytes` — That key, once the card proves to be signed by `public_key`. With a store, refuses a withdrawn card
+- `seal_token(token, card, public_key, *, store=None) -> bytes`
+- `open_token(sealed, private_key) -> EntitlementToken` — Raises `UnsealError`
 
 **Signing (Ed25519):**
 - `generate_signing_keypair() -> tuple[bytes, bytes]` — (signing_key, verify_key)
@@ -514,7 +522,7 @@ Fields: `content_shard_id`, `task_shard_id`, `entitlement_token`, `job_key` (in-
 
 ### Functions
 
-- `package_job(store, content_atoms, job_spec, agent_id, granted_to="job-runner", capabilities=None, secrets=None, scope_prefix="job", tracer=None) -> PackagedJob` — `agent_id` is **required** (no default); becomes the `origin` field on both shards (part of content-addressed `shard_id`) and the entitlement's `granted_by`. Pass your orchestrator's actual identifier, e.g. `"orchestrator:summary-pipeline"`.
+- `package_job(store, content_atoms, job_spec, agent_id, granted_to="job-runner", capabilities=None, secrets=None, scope_prefix="job", tracer=None, *, private_key=None) -> PackagedJob` — `agent_id` is **required** (no default); becomes the `origin` field on both shards (part of content-addressed `shard_id`) and the entitlement's `granted_by`. Pass your orchestrator's actual identifier, e.g. `"orchestrator:summary-pipeline"`.
 
 ---
 
@@ -541,7 +549,7 @@ Properties: `spent`, `remaining`.
 ### Functions
 
 - `parse_job_block(task_text) -> tuple[str, str, str]` — `(token_str, content_shard_id, task_shard_id)`
-- `hydrate_job(store, task_text, tracer=None) -> JobContext`
+- `hydrate_job(store, task_text, tracer=None, *, trusted_keys=None) -> JobContext`
 - `create_result_shard(job, results, agent_id="job-runner", parent_shard_id=None) -> MemoryShard` — `parent_shard_id` (added in 0.8.2) pins lineage at the meaningful predecessor (the plaintext content shard the orchestrator extracted), not the encrypted job-internal shard. See [`docs/jobs.md` § "Lineage through encryption"](jobs.md#composing-jobs).
 
 See [jobs.md](jobs.md) for the full delegated-job guide.

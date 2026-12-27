@@ -172,7 +172,9 @@ Pass that string as the sub-agent's task text. The marker is `<sw-job>` (namespa
 
 ## Hydration
 
-`hydrate_job(store, task_text, tracer=None) -> JobContext` is the runner's entry point. It walks `parse_job_block` → `deserialize_token` → expiry check → capability check → decrypt content shard → decrypt task shard, emitting trace events at each step.
+`hydrate_job(store, task_text, tracer=None, *, trusted_keys=None) -> JobContext` is the runner's entry point. It walks `parse_job_block` → `deserialize_token` → expiry check → capability check → decrypt content shard → decrypt task shard, emitting trace events at each step. Each shard has to be in a scope the token allows.
+
+To check who packaged the job, sign it with `package_job(..., private_key=seed)` and pass `trusted_keys=[public_key]` here. Anything else then raises `JobRunnerError`.
 
 `JobContext` exposes:
 

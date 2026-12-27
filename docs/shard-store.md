@@ -221,7 +221,10 @@ What the store checks before returning content:
 1. **Token not expired** — raises `PermissionError` if past `expires_at`.
 2. **Token has `SHARD_READ`** — raises `PermissionError` if missing.
 3. **Token's scopes match each shard's scope** — fnmatch, so `"project:*"` covers `"project:myapp"`. Raises `PermissionError` on mismatch.
-4. **Shard exists** — missing shards are skipped silently (might be on a DHT the resolver hasn't reached yet).
+4. **The content is what its address and envelope say** — raises `PermissionError` if not.
+5. **Shard exists** — missing shards are skipped silently (might be on a DHT the resolver hasn't reached yet).
+
+Pass `trusted_keys` to also check who wrote each shard. A missing shard then raises. See [Checking who wrote it](entitlements.md#checking-who-wrote-it).
 
 Pass `key` as raw bytes. `create_entitlement` does the serialization internally — passing an already-serialized key double-serializes and breaks decryption.
 

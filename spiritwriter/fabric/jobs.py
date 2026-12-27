@@ -129,6 +129,8 @@ def package_job(
     secrets: list[str] | None = None,
     scope_prefix: str = "job",
     tracer: TraceEmitter | None = None,
+    *,
+    private_key: bytes | None = None,
 ) -> PackagedJob:
     """Package content + task into encrypted shards with entitlement.
 
@@ -147,6 +149,9 @@ def package_job(
         capabilities: What the sub-agent can do (defaults to standard set)
         secrets: Which API keys the sub-agent can access
         scope_prefix: Scope namespace for this job
+        private_key: Ed25519 seed to sign both shards with, so that the
+            runner can check who packaged them
+            (``hydrate_job(trusted_keys=[...])``)
 
     Returns:
         PackagedJob with encrypted shard ids + entitlement token
@@ -172,6 +177,10 @@ def package_job(
         decay_class=DecayClass.SESSION,
         tags=["job-task"],
     )
+
+    if private_key is not None:
+        content_shard.sign(private_key)
+        task_shard.sign(private_key)
 
     # Encrypt and store both
     enc_content = store.encrypt_and_store(content_shard, job_key)

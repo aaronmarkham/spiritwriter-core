@@ -16,16 +16,15 @@ from __future__ import annotations
 import re
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from spiritwriter.fabric.shard import (
     MemoryShard, ShardAtom, AtomKind, DecayClass, _now_iso,
 )
 from spiritwriter.fabric.store import ShardStore
-from spiritwriter.fabric.crypto import decrypt_shard
 from spiritwriter.fabric.entitlement import (
     EntitlementToken, deserialize_token, validate_capability,
-    validate_budget, is_expired, get_shard_key, Capability,
+    validate_budget, is_expired, Capability,
 )
 from spiritwriter.fabric.emitter import TraceEmitter
 
@@ -152,11 +151,27 @@ def hydrate_job(
     store: ShardStore,
     task_text: str,
     tracer: TraceEmitter | None = None,
+    *,
+    trusted_keys: Iterable[bytes] | None = None,
 ) -> JobContext:
     """Parse task text, validate entitlement, decrypt shards.
 
     This is the main entry point for a job runner sub-agent.
+
+    With ``trusted_keys``, both shards need one of those Ed25519 public keys
+    behind them (see :meth:`ShardStore.vouched_by`), or the job is refused.
+    ``package_job(private_key=...)`` signs them.
     """
+    def read(which: str, shard_id: str) -> MemoryShard:
+        try:
+            shard = store.read_entitled(token, shard_id, trusted_keys=keys)
+        except PermissionError as e:
+            raise JobRunnerError(str(e)) from e
+        if shard is None:
+            raise JobRunnerError(f"{which} shard {shard_id} not found in store")
+        return shard
+
+    keys = None if trusted_keys is None else list(trusted_keys)
     token_str, content_id, task_id = parse_job_block(task_text)
 
     # Deserialize and validate token
@@ -182,11 +197,7 @@ def hydrate_job(
         )
 
     # Decrypt content shard
-    content_key = get_shard_key(token, content_id)
-    content_enc = store.get_encrypted(content_id)
-    if content_enc is None:
-        raise JobRunnerError(f"Content shard {content_id} not found in store")
-    content_shard = decrypt_shard(content_enc, content_key)
+    content_shard = read("Content", content_id)
 
     if tracer:
         tracer.shard_decrypted(
@@ -194,11 +205,7 @@ def hydrate_job(
         )
 
     # Decrypt task shard
-    task_key = get_shard_key(token, task_id)
-    task_enc = store.get_encrypted(task_id)
-    if task_enc is None:
-        raise JobRunnerError(f"Task shard {task_id} not found in store")
-    task_shard = decrypt_shard(task_enc, task_key)
+    task_shard = read("Task", task_id)
 
     if tracer:
         tracer.shard_decrypted(

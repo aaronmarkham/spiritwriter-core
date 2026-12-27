@@ -24,7 +24,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Iterable, Iterator, TypeVar
 
 from cryptography.exceptions import InvalidSignature
 
@@ -52,6 +52,21 @@ _T = TypeVar("_T")
 
 # Between a scope and the shard that the attestations in it are about.
 _ATTEST = ":attest:"
+
+
+def _public_keys(keys: Iterable[bytes]) -> list[bytes]:
+    """The keys as a list, each once. Catches one key passed on its own."""
+    out = [] if isinstance(keys, (bytes, str)) else list(dict.fromkeys(keys))
+    if isinstance(keys, (bytes, str)) or not all(isinstance(k, bytes) and len(k) == 32 for k in out):
+        raise TypeError("trusted_keys must be a list of 32-byte Ed25519 public keys")
+    return out
+
+
+def _signed_by(shard: MemoryShard, key: bytes) -> bool:
+    try:
+        return shard.verify(key)
+    except (ValueError, TypeError, InvalidSignature):  # TypeError: a signature that isn't text
+        return False
 
 
 def _statement(record: MemoryShard) -> tuple:
@@ -462,19 +477,27 @@ class ShardStore:
 
     # === Core Operations ===
 
-    def put(self, shard: MemoryShard) -> ShardRef:
+    def put(self, shard: MemoryShard, *, trusted_keys: Iterable[bytes] | None = None) -> ShardRef:
         """Store a shard. Returns its ref. Idempotent (content-addressed).
 
         The first writer's metadata stays, with one exception: a shard without
         an ``origin`` belongs to nobody, so it takes the longer-lived
         ``decay_class`` of the two.
+
+        A signature is not in the address either, so a copy without one, or with
+        a false one, would keep out the signed shard that comes later. Pass
+        ``trusted_keys`` when you take in a signed shard from elsewhere, such as
+        a withdrawal: it then replaces a stored copy that none of them signed.
         """
+        keys = [] if trusted_keys is None else _public_keys(trusted_keys)
         shard._check()
         shard_id = shard.shard_id
         path = self._shard_path(shard_id)
 
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(path, shard.to_json())
+        elif any(_signed_by(shard, k) for k in keys) and not any(_signed_by(MemoryShard.from_json(path.read_text("utf-8")), k) for k in keys):
             _atomic_write_text(path, shard.to_json())
         elif shard.origin is None:
             self._keep_longer(shard)
@@ -672,9 +695,13 @@ class ShardStore:
             # In the text, so that it is in the address: signing something that
             # was said before must not be taken for a repeat and dropped.
             said += f", signed by {pubkey_thumbprint(public_key)}"
+        # Every signed record is its own: otherwise the same words, said again
+        # later or in another store, could be cancelled by an old record that
+        # took back the first ones.
+        unique = "" if public_key is None else f", record {uuid.uuid4().hex}"
         record = MemoryShard(
             atoms=[ShardAtom(
-                text=said, kind=AtomKind.FACT, entity=shard_id, key="holds", value="yes",
+                text=said + unique, kind=AtomKind.FACT, entity=shard_id, key="holds", value="yes",
                 confidence=confidence, status=status, source_ref=source_ref,
                 qualifiers=[f"according to {origin}"],  # hydration leaves the text out
             )],
@@ -697,7 +724,7 @@ class ShardStore:
             earlier = [
                 r for r in self.by_scope(record.scope)
                 if (r.origin, r.session) == (origin, session) and r.atoms
-                and (r.atoms[0].text == said or r.atoms[0].text.startswith(f"{said}, replacing "))
+                and (r.atoms[0].text == said or r.atoms[0].text.startswith((f"{said}, record ", f"{said}, replacing ")))
                 and authentic(r)
             ]
             replaced = {r.parent_shard_id for r in earlier}
@@ -708,15 +735,10 @@ class ShardStore:
                     return last.ref
                 # In the text as well, so that going back to an earlier view
                 # is a new record and not a repeat of the old one.
-                record.atoms[0].text = f"{said}, replacing {last.shard_id}"
+                record.atoms[0].text = f"{said}{unique}, replacing {last.shard_id}"
                 record.parent_shard_id = last.shard_id
             if private_key is not None:
                 record.sign(private_key)
-                # Neither signature nor created_by is in the address, so a copy
-                # without them could have got here first and would keep its place.
-                stored = self.get(record.shard_id)
-                if stored is not None and not authentic(stored):
-                    _atomic_write_text(self._shard_path(record.shard_id), record.to_json())
             return self.put(record)
 
     def attestations(self, shard: str | ShardRef) -> list[MemoryShard]:
@@ -736,8 +758,9 @@ class ShardStore:
         scope = self._scope_of(shard_id)
         if scope is None and isinstance(shard, ShardRef):
             scope = shard.scope
-        if scope is None:
-            return []
+        return [] if scope is None else self._attestations_in(scope, shard_id)
+
+    def _attestations_in(self, scope: str, shard_id: str) -> list[MemoryShard]:
         return [
             record
             for record in self.by_scope(f"{scope}{_ATTEST}{shard_id}")
@@ -876,7 +899,8 @@ class ShardStore:
 
         TTL is measured from last_checked if set (actively polled shards
         stay alive), otherwise from created_at. An attestation stays for as
-        long as the shard it is about does.
+        long as the shard it is about does, and a signed one that denies or ends
+        a shard stays for good.
 
         Returns count of pruned shards.
         """
@@ -892,6 +916,8 @@ class ShardStore:
 
         # Attestations last, so that what they are about is already settled.
         for shard in sorted(self.iter_all(), key=lambda s: s.scope.count(_ATTEST)):
+            if _ATTEST in shard.scope and shard.signature and any(a.status is not None for a in shard.atoms):
+                continue  # a signed withdrawal: without it, what it withdrew would load again
             ttl = ttls.get(shard.decay_class)
             if ttl is None:
                 continue  # permanent — never prune
@@ -972,13 +998,101 @@ class ShardStore:
 
     # === Entitlement-Aware Hydration ===
 
-    def hydrate_with_entitlement(self, token: EntitlementToken) -> str:
+    def vouched_by(self, shard: MemoryShard, trusted_keys: Iterable[bytes]) -> bytes | None:
+        """Which of these Ed25519 public keys stands behind a shard, if any does.
+
+        A key stands behind a shard it signed, or one it vouched for with a
+        signed :meth:`attest` in this store. If any of the keys says the shard
+        does not hold, or no longer does, that wins and nobody stands behind it.
+
+        Only an own signature covers every field. An attestation covers what is
+        in the ``shard_id``, so not ``tags`` or ``meta``.
+        """
+        keys = _public_keys(trusted_keys)
+        # By the shard's own scope, which is in its address. What an envelope
+        # says about scope is not signed.
+        said = [(r, k) for r in self._attestations_in(shard.scope, shard.shard_id)
+                for k in keys if _signed_by(r, k)]
+        # A later word from the same voice replaces an earlier one.
+        replaced = {(r.parent_shard_id, k) for r, k in said}
+        standing = [(r, k) for r, k in said if (r.shard_id, k) not in replaced]
+        if any(a.status is not None for r, _ in standing for a in r.atoms):
+            return None
+        return next((k for k in keys if _signed_by(shard, k)), standing[0][1] if standing else None)
+
+    def read_entitled(
+        self, token: EntitlementToken, shard_id: str, *, trusted_keys: Iterable[bytes] | None = None,
+    ) -> MemoryShard | None:
+        """One shard a token gives the key to, or ``None`` if it can't be found.
+
+        Raises ``PermissionError`` if it is not what its address and envelope
+        say, is in a scope the token doesn't allow, or has none of
+        ``trusted_keys`` behind it. Expiry and capabilities are for the caller.
+        """
+        keys = None if trusted_keys is None else _public_keys(trusted_keys)
+        encrypted = self.get_encrypted(shard_id)
+        if encrypted is None:
+            shard = self.get(shard_id)
+            return None if shard is None else self._entitled(token, shard_id, shard.scope, shard, keys)
+
+        def opened(copy: EncryptedShard) -> MemoryShard:
+            # Before decrypting, so that a token learns nothing about a scope it can't have.
+            if not validate_scope(token, copy.scope):
+                raise PermissionError(f"Token not entitled to scope '{copy.scope}' (shard {shard_id})")
+            return self._entitled(token, shard_id, copy.scope, decrypt_shard(copy, get_shard_key(token, shard_id)), keys)
+
+        try:
+            return opened(encrypted)
+        except (PermissionError, DecryptionError):
+            # The copy here may be a bad one that was fetched and kept, so ask again.
+            fresh = self._resolver.resolve_encrypted(shard_id) if self._resolver else None
+            if fresh is None or fresh.to_dict() == encrypted.to_dict():
+                raise
+            shard = opened(fresh)
+            _atomic_write_text(self._encrypted_path(shard_id), fresh.to_json())
+            self._index_add(fresh.scope, shard_id)
+            return shard
+
+    def _entitled(
+        self, token: EntitlementToken, shard_id: str, scope: str, shard: MemoryShard, keys: list[bytes] | None,
+    ) -> MemoryShard:
+        """What a shard has to pass once it can be read. Returns the parts that may be used."""
+        if shard.shard_id != shard_id:
+            raise PermissionError(f"Shard {shard_id} holds other content, {shard.shard_id}")
+        if shard.scope != scope:
+            raise PermissionError(f"Shard {shard_id} is in scope '{shard.scope}', not '{scope}' as its envelope says")
+        if not validate_scope(token, shard.scope):
+            raise PermissionError(f"Token not entitled to scope '{shard.scope}' (shard {shard_id})")
+        if keys is None:
+            return shard
+        if self.vouched_by(shard, keys) is None:
+            raise PermissionError(f"Nobody trusted stands behind shard {shard_id}")
+        if any(_signed_by(shard, k) for k in keys):
+            return shard
+        # Vouched for by address only, so drop what the address does not cover:
+        # anyone could have written the tags, and the first one is printed.
+        return MemoryShard(atoms=shard.atoms, scope=shard.scope, origin=shard.origin, session=shard.session)
+
+    def hydrate_with_entitlement(
+        self, token: EntitlementToken, *, trusted_keys: Iterable[bytes] | None = None,
+    ) -> str:
         """Hydrate all shards an entitlement token grants access to.
 
         Validates token expiry, scope access, and read capability.
         Decrypts each entitled shard and renders as injectable context.
         Raises on expired token or missing capability.
+
+        Args:
+            token: what grants the access.
+            trusted_keys: Ed25519 public keys. If given, every shard has to have
+                one of them behind it (see :meth:`vouched_by`), or this raises
+                ``PermissionError`` and returns nothing. That includes a shard
+                that can't be found, which is otherwise skipped. An empty list
+                trusts nobody. Pass it whenever an agent will act on what it reads,
+                such as a skill: a token says you may read something, not who
+                wrote it, and ``origin`` is only a name.
         """
+        keys = None if trusted_keys is None else _public_keys(trusted_keys)
         if is_expired(token):
             raise PermissionError("Entitlement token has expired")
 
@@ -986,29 +1100,13 @@ class ShardStore:
             raise PermissionError("Token lacks shard:read capability")
 
         parts = []
-        for shard_id, _key_str in token.shard_keys.items():
-            # Check if we have this shard (encrypted or plaintext)
-            encrypted = self.get_encrypted(shard_id)
-            if encrypted is not None:
-                if not validate_scope(token, encrypted.scope):
-                    raise PermissionError(
-                        f"Token not entitled to scope '{encrypted.scope}' "
-                        f"(shard {shard_id})"
-                    )
-                key = get_shard_key(token, shard_id)
-                shard = decrypt_shard(encrypted, key)
+        for shard_id in token.shard_keys:
+            shard = self.read_entitled(token, shard_id, trusted_keys=keys)
+            if shard is not None:
                 parts.append(shard.hydrate_context())
-            else:
-                # Try plaintext shard (for backward compat / unencrypted stores)
-                shard = self.get(shard_id)
-                if shard is not None:
-                    if not validate_scope(token, shard.scope):
-                        raise PermissionError(
-                            f"Token not entitled to scope '{shard.scope}' "
-                            f"(shard {shard_id})"
-                        )
-                    parts.append(shard.hydrate_context())
-                # Shard not found — skip silently (might be on DHT)
+            elif keys is not None:
+                # What is missing may be the one that says "never do this".
+                raise PermissionError(f"Shard {shard_id} not found")
 
         return "\n\n".join(parts)
 
