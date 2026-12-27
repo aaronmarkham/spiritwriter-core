@@ -72,6 +72,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
@@ -913,29 +914,35 @@ def _read_stdin() -> str:
         return ""
     try:
         fd = sys.stdin.fileno()
-        import select
-        import time
-        select.select([fd], [], [], 0)  # raises on Windows pipes, where select only takes sockets
-    except (AttributeError, OSError, ValueError, ImportError):  # not a selectable fd (tests, Windows)
+    except (AttributeError, OSError, ValueError):  # not a real file (tests)
         data = sys.stdin.read(STDIN_MAX_BYTES + 1)
         if len(data) > STDIN_MAX_BYTES:
             raise ValueError("stdin payload too large")
         return data
+    # A thread does the reading, because select() takes only sockets on Windows. It calls os.read,
+    # not sys.stdin.read, so it holds no lock that the interpreter needs on the way out, and as a
+    # daemon it is dropped if the pipe is never closed.
     chunks: list[bytes] = []
-    size = 0
-    deadline = time.monotonic() + STDIN_DEADLINE_SECONDS
-    while True:
-        wait = deadline - time.monotonic()
-        if wait <= 0 or not select.select([fd], [], [], wait)[0]:
-            break
-        chunk = os.read(fd, 1 << 16)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        size += len(chunk)
-        if size > STDIN_MAX_BYTES:
-            raise ValueError("stdin payload too large")
-    return b"".join(chunks).decode("utf-8", errors="replace")
+    failed: list[OSError] = []
+
+    def pump() -> None:
+        size = 0
+        try:
+            while size <= STDIN_MAX_BYTES and (chunk := os.read(fd, 1 << 16)):
+                chunks.append(chunk)
+                size += len(chunk)
+        except OSError as exc:
+            failed.append(exc)
+
+    reader = threading.Thread(target=pump, daemon=True, name="spiritwriter-kiro-stdin")
+    reader.start()
+    reader.join(STDIN_DEADLINE_SECONDS)
+    data = b"".join(list(chunks))
+    if len(data) > STDIN_MAX_BYTES:
+        raise ValueError("stdin payload too large")
+    if failed and not data:
+        raise failed[0]
+    return data.decode("utf-8", errors="replace")
 
 
 def run_hook(argv: list[str]) -> int:

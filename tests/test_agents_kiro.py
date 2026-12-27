@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -23,6 +24,8 @@ import pytest
 
 from spiritwriter.agents import kiro
 from spiritwriter.fabric.emitter import verify_chain
+
+needs_alarm = pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="the watchdog is SIGALRM, which Windows lacks")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "kiro" / "session.jsonl"
 
@@ -384,7 +387,7 @@ class TestRecord:
     def test_write_result_carries_artifact_hash(self, tmp_path):
         ws = tmp_path / "ws"
         (ws / "src").mkdir(parents=True)
-        (ws / "src" / "client.py").write_text("import time\n")
+        (ws / "src" / "client.py").write_bytes(b"import time\n")
         kiro.record({"hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(ws), "tool_name": "fsWrite",
                      "tool_input": {"path": "src/client.py", "text": "import time\n"}, "tool_response": {"success": True}},
                     trace_dir=str(tmp_path / "t"))
@@ -487,6 +490,8 @@ class TestMain:
         monkeypatch.setattr(kiro, "STDIN_MAX_BYTES", 10)
         rc, out = self._run(monkeypatch, capsys, '{"session_id": "' + "a" * 50 + '"}', ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and not list(tmp_path.glob("*.jsonl"))
+
+    @needs_alarm
     def test_watchdog_ends_a_stalled_hook(self, tmp_path, monkeypatch, capsys):
         import time
         monkeypatch.setattr(kiro, "WATCHDOG_SECONDS", 1)
@@ -494,20 +499,23 @@ class TestMain:
         t0 = time.time()
         rc, out = self._run(monkeypatch, capsys, '{"session_id": "s"}', ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and time.time() - t0 < 5
+
+    @needs_alarm
     def test_watchdog_is_cancelled_before_the_trace_is_written(self, tmp_path, monkeypatch, capsys):
         """A SIGALRM inside the emit could tear the last line and break the chain, so the alarm
         must be gone once stdin has been read."""
-        import signal
         remaining = []
         monkeypatch.setattr(kiro, "record", lambda *a, **k: remaining.append(signal.alarm(0)))
         rc, _ = self._run(monkeypatch, capsys, '{"session_id": "s"}', ["--dir", str(tmp_path)])
         assert rc == 0 and remaining == [0]
+
+    @needs_alarm
     def test_watchdog_is_armed_during_the_stdin_read(self, tmp_path, monkeypatch, capsys):
-        import signal
         seen = []
         monkeypatch.setattr(kiro, "_read_stdin", lambda: (seen.append(signal.alarm(0)), "{}")[1])
         self._run(monkeypatch, capsys, "{}", ["--dir", str(tmp_path)])
         assert seen and seen[0] > 0
+
     def test_stdin_that_never_closes_does_not_stall_the_hook(self, tmp_path):
         import time
         env = dict(os.environ, HOME=str(tmp_path / "h"), USERPROFILE=str(tmp_path / "h"))

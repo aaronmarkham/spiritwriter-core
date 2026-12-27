@@ -217,7 +217,7 @@ class TestArtifacts:
         assert f["lines_added"] == 1 and "SECRET_BODY" not in json.dumps(f)
     def test_write_result_hashes_the_file(self, tmp_path):
         target = tmp_path / "out.txt"
-        target.write_text("hello\n")
+        target.write_bytes(b"hello\n")
         base = {"session_id": "s", "tool_name": "Write", "tool_use_id": "t1", "cwd": str(tmp_path),
                 "tool_input": {"file_path": "out.txt", "content": "hello\n"}}
         evt = cc.record({**base, "hook_event_name": "PostToolUse", "tool_response": {}}, trace_dir=str(tmp_path / "tr"))
