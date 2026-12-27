@@ -308,3 +308,149 @@ class TestDeleteAndModes:
         store.put(_shard("sweep"))
         assert not old.exists()
         assert fresh.exists()
+
+
+def _flip_ref(root: str, started, stop) -> None:
+    store = ShardStore(root)
+    i = 0
+    while not stop.is_set():
+        store.set_ref("head", "ab"[i % 2] * 64)
+        i += 1
+        started.set()
+
+
+class TestRefs:
+    """A ref is a pointer that other processes read while it moves (#110)."""
+
+    def test_a_reader_never_sees_an_empty_ref(self, tmp_path):
+        ctx = mp.get_context("spawn")
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "a" * 64)
+        started, stop = ctx.Event(), ctx.Event()
+        writer = ctx.Process(target=_flip_ref, args=(str(tmp_path), started, stop))
+        writer.start()
+        try:
+            assert started.wait(60)
+            seen = {store.get_ref("head") for _ in range(20_000)}
+        finally:
+            stop.set()
+            writer.join(timeout=60)
+        assert writer.exitcode == 0
+        assert seen <= {"a" * 64, "b" * 64}
+
+    def test_a_failed_update_keeps_the_old_value(self, tmp_path, monkeypatch):
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "old")
+
+        def fail(src, dst):
+            raise OSError("disk trouble")
+
+        monkeypatch.setattr(store_mod.os, "replace", fail)
+        with pytest.raises(OSError):
+            store.set_ref("head", "new")
+        assert store.get_ref("head") == "old"
+        assert [p.name for p in store.refs_dir.iterdir()] == ["head.ref"]
+
+    def test_a_ref_deleted_while_being_read_is_simply_gone(self, tmp_path, monkeypatch):
+        store = ShardStore(tmp_path)
+        monkeypatch.setattr(type(tmp_path), "exists", lambda self, **kw: True)
+        assert store.get_ref("head") is None
+        assert store.delete_ref("head") is False
+
+    @pytest.mark.skipif(os.name == "nt", reason="path length limits differ")
+    def test_a_name_that_only_just_fits_still_does(self, tmp_path):
+        store = ShardStore(tmp_path)
+        name = "x" * (255 - len(".ref"))
+        store.set_ref(name, "a")
+        store.set_ref(name, "b")
+        assert store.get_ref(name) == "b" and store.list_refs() == [name]
+
+    def test_reindex_clears_old_temp_files_from_refs(self, tmp_path):
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "a")
+        old, new = store.refs_dir / "head.ref.1.dead.tmp", store.refs_dir / "head.ref.2.live.tmp"
+        for f in (old, new):
+            f.write_text("x")
+        os.utime(old, (0, 0))
+        store.reindex()
+        assert not old.exists() and new.exists()
+        assert store.list_refs() == ["head"]
+
+    def test_a_file_in_use_is_tried_again_where_that_helps(self, tmp_path, monkeypatch):
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "old")
+        real, refused = os.replace, []
+
+        def busy(src, dst):
+            if len(refused) < 3:
+                refused.append(1)
+                raise PermissionError("in use")
+            real(src, dst)
+
+        monkeypatch.setattr(store_mod.os, "replace", busy)
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 0)
+        with pytest.raises(PermissionError):
+            store.set_ref("head", "new")
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 5)
+        store.set_ref("head", "new")
+        assert store.get_ref("head") == "new" and len(refused) == 3
+
+    def test_reads_and_deletes_wait_for_a_file_in_use(self, tmp_path, monkeypatch):
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "a")
+        shard_id = store.put(_shard("x")).shard_id
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 5)
+        refused = []
+
+        def busy_first(real):
+            tries = []
+
+            def call(self, *args, **kwargs):
+                if self.suffix in (".ref", ".json") and self.name != "index.json" and not tries:
+                    tries.append(1)
+                    refused.append(real.__name__)
+                    raise PermissionError("in use")
+                return real(self, *args, **kwargs)
+            return call
+
+        cls = type(tmp_path)
+        for name, action in [
+            ("read_text", lambda: store.get_ref("head") == "a"),
+            ("read_text", lambda: store.get(shard_id) is not None),
+            ("unlink", lambda: store.delete_ref("head")),
+            ("unlink", lambda: store.delete(shard_id)),
+        ]:
+            with monkeypatch.context() as m:
+                m.setattr(cls, name, busy_first(getattr(cls, name)))
+                assert action()
+        assert refused == ["read_text", "read_text", "unlink", "unlink"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges")
+    def test_a_symlinked_ref_still_updates_its_target(self, tmp_path):
+        store = ShardStore(tmp_path)
+        store.set_ref("real", "old")
+        (store.refs_dir / "alias.ref").symlink_to("real.ref")
+        store.set_ref("alias", "new")
+        assert store.get_ref("real") == store.get_ref("alias") == "new"
+        assert (store.refs_dir / "alias.ref").is_symlink()
+
+
+def test_a_shard_deleted_while_being_read_falls_through_to_the_network(tmp_path, monkeypatch):
+    shard = _shard("elsewhere")
+
+    class Resolver:
+        def resolve(self, shard_id):
+            return shard
+
+        def resolve_encrypted(self, shard_id):
+            return None
+
+        resolve_sealed = resolve_encrypted
+
+    store = ShardStore(tmp_path, resolver=Resolver())
+    with monkeypatch.context() as m:
+        m.setattr(type(tmp_path), "exists", lambda self, **kw: True)
+        assert store.get_encrypted("b" * 64) is None
+        assert store.get_sealed("b" * 64) is None
+        monkeypatch.setattr(store, "put", lambda s: None)
+        assert store.get(shard.shard_id) == shard
