@@ -129,11 +129,11 @@ When a token is presented to `ShardStore.hydrate_with_entitlement()`, three chec
 
 1. **Token not expired.** `is_expired(token)` — raises `PermissionError("token expired")` if `expires_at` is in the past.
 2. **Token has `SHARD_READ`.** `validate_capability(token, Capability.SHARD_READ)` — raises `PermissionError("token lacks shard:read")` if missing.
-3. **Per-shard scope match.** For each shard the token claims keys for, `validate_scope(token, shard.scope)` must pass. Raises `PermissionError(f"token not entitled to scope {scope}")` on the first mismatch.
+3. **Per-shard scope match.** For each shard the token claims keys for, `validate_scope(token, shard.scope)` must pass, on the envelope and again on the shard inside, and the two must be the same. Raises `PermissionError(f"token not entitled to scope {scope}")` on the first mismatch.
 
 Each rejection is fail-fast — the store doesn't return partial results from a bad token.
 
-A fourth condition — **shard exists in store** — does *not* raise. Missing shards are skipped silently, on the assumption that they may be on a DHT the resolver hasn't reached. Hydration continues with whichever shards do resolve. If you need to assert a shard was found, check the result's keys against the token's `shard_keys` after hydration.
+A fourth condition — **shard exists in store** — does *not* raise, unless you pass `trusted_keys`. Missing shards are skipped silently, on the assumption that they may be on a DHT the resolver hasn't reached. Hydration continues with whichever shards do resolve. If you need to assert a shard was found, check the result's keys against the token's `shard_keys` after hydration.
 
 See [shard-store.md](shard-store.md#entitlement-aware-hydration) for the calling-side details.
 
@@ -145,7 +145,11 @@ A token says you may read a shard, not who wrote it, and `origin` is only a name
 context = store.hydrate_with_entitlement(token, trusted_keys=[aaron_public_key])
 ```
 
-Every shard then needs one of those Ed25519 keys behind it, or the call raises `PermissionError` and returns nothing. A key stands behind a shard it signed, or one it vouched for with a signed `store.attest()` that is in this store. If any trusted key says the shard is `denied` or `ended`, that wins, so an author can withdraw a skill. It only stops later reads, in stores that have the withdrawal. `hydrate_job()` takes `trusted_keys` too, and `store.vouched_by(shard, keys)` is the check on its own.
+Every shard then needs one of those Ed25519 keys behind it, or the call raises `PermissionError` and returns nothing. A shard that can't be found raises too, instead of being skipped. A key stands behind a shard it signed, or one it vouched for with a signed `store.attest()` that is in this store. If any trusted key says the shard is `denied` or `ended`, that wins, so an author can withdraw a skill. It only stops later reads, in stores that have the withdrawal: take one in with `store.put(record, trusted_keys=[...])`, so that an unsigned copy can't keep it out. A signed withdrawal is never pruned.
+
+An attestation covers what is in the `shard_id`, not `tags` or `meta`. Those are dropped from a shard that is trusted by attestation only.
+
+`hydrate_job()` takes `trusted_keys` too, for jobs packaged with `package_job(private_key=...)`, and `store.vouched_by(shard, keys)` is the check on its own.
 
 ## Trace Events
 
@@ -238,7 +242,7 @@ sealed = seal_token(token, card, builder_public_key)
 token = open_token(sealed, box.private_key)
 ```
 
-`seal_token` refuses a card that isn't signed by the key you name, so nobody can pass off their own opening key as the builder's. Sealing is anonymous: check `token.verify()` and `issuer_pubkey` if it matters who sent it. An agent that has opened a token can still pass on what it read.
+`seal_token` refuses a card that isn't signed by the key you name, so nobody can pass off their own opening key as the builder's. Sealing is anonymous. `token.verify()` shows who granted the scopes and capabilities, but it doesn't cover `shard_keys`, so it says nothing about the shards: pass `trusted_keys` when you read them. A card has no end date. When an agent changes its opening key it withdraws the old card with `store.attest(card, agent, status="ended", private_key=...)`, and `seal_token(..., store=store)` then refuses it. An agent that has opened a token can still pass on what it read.
 
 [`examples/07_deliver_a_skill`](../examples/07_deliver_a_skill/) runs the whole path.
 

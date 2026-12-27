@@ -92,9 +92,11 @@ def main() -> dict[str, bool]:
         except PermissionError:
             seen["a skill that only says it is from aaron is refused"] = True
 
-        # Withdrawing: aaron says it no longer holds. It works in any store that has his word.
-        agent.put(real)
-        agent.attest(real.ref, "aaron", status="ended", private_key=aaron)
+        # Withdrawing: aaron says it no longer holds, and the agent takes in his word.
+        author.put(real)
+        author.attest(real.ref, "aaron", status="ended", private_key=aaron)
+        for record in author.attestations(real.ref):
+            agent.put(record, trusted_keys=[aaron_public])
         try:
             agent.hydrate_with_entitlement(open_token(sealed, box.private_key), trusted_keys=[aaron_public])
         except PermissionError:

@@ -22,11 +22,16 @@ Sealing needs PyNaCl: ``pip install 'spiritwriter[sealed]'``.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from cryptography.exceptions import InvalidSignature
 
 from spiritwriter.fabric.entitlement import EntitlementToken, deserialize_token, serialize_token
 from spiritwriter.fabric.sealed import UnsealError, seal_for_owner, unseal_as_owner
 from spiritwriter.fabric.shard import AtomKind, DecayClass, MemoryShard, ShardAtom
+
+if TYPE_CHECKING:
+    from spiritwriter.fabric.store import ShardStore
 
 KEY_CARD_SCOPE = "agent:keys"
 _OPENS_WITH = "opens_with"
@@ -53,43 +58,56 @@ def key_card(agent: str, opening_key: bytes, private_key: bytes) -> MemoryShard:
     return card
 
 
-def opening_key(card: MemoryShard, public_key: bytes) -> bytes:
+def opening_key(card: MemoryShard, public_key: bytes, *, store: ShardStore | None = None) -> bytes:
     """The key to seal to, once the card proves to be signed by ``public_key``.
 
     ``public_key`` is the Ed25519 key you already know the agent by. Raises
     ``PermissionError`` if the card is not a key card signed with it.
+
+    A card has no end date. An agent that changes its opening key withdraws the
+    old card with ``store.attest(card, agent, status="ended", private_key=...)``.
+    Pass a ``store`` that has such records to refuse a withdrawn card.
     """
     try:
         card.verify(public_key)
-    except (ValueError, InvalidSignature) as e:
+    except (ValueError, TypeError, InvalidSignature) as e:
         raise PermissionError(f"Key card is not signed by the expected key: {e or type(e).__name__}") from e
     atom = card.atoms[0] if len(card.atoms) == 1 else None
     if card.scope != KEY_CARD_SCOPE or atom is None or atom.key != _OPENS_WITH or atom.status is not None:
         raise PermissionError("Signed, but not a key card")
-    key = bytes.fromhex(atom.value or "")
+    if store is not None and store.vouched_by(card, [public_key]) is None:
+        raise PermissionError("Key card was withdrawn")
+    try:
+        key = bytes.fromhex(atom.value)
+    except (ValueError, TypeError):
+        key = b""
     if len(key) != 32:
         raise PermissionError("Key card does not name a 32-byte key")
     return key
 
 
-def seal_token(token: EntitlementToken, card: MemoryShard, public_key: bytes) -> bytes:
+def seal_token(
+    token: EntitlementToken, card: MemoryShard, public_key: bytes, *, store: ShardStore | None = None,
+) -> bytes:
     """Seal ``token`` so that only the agent known by ``public_key`` can open it.
 
     If the token names its holder in ``subject_pubkey``, it has to be this agent.
+    With a ``store``, a card withdrawn there is refused (see :func:`opening_key`).
     """
     if token.subject_pubkey is not None and token.subject_pubkey != public_key:
         raise PermissionError("Token was issued to a different key")
-    return seal_for_owner(serialize_token(token).encode("utf-8"), opening_key(card, public_key))
+    return seal_for_owner(serialize_token(token).encode("utf-8"), opening_key(card, public_key, store=store))
 
 
 def open_token(sealed: bytes, private_key: bytes) -> EntitlementToken:
     """Open a token sealed to you, with your X25519 private key.
 
     Sealing is anonymous: it proves who can read the token, not who sent it.
-    Check the token's own signature with :meth:`EntitlementToken.verify` if that
-    matters, and that its ``issuer_pubkey`` is one you trust.
+    :meth:`EntitlementToken.verify` shows who granted the scopes and
+    capabilities, but it does not cover ``shard_keys``, so it says nothing about
+    the shards. Pass ``trusted_keys`` when you read them.
 
-    Raises ``UnsealError`` if it was sealed to another key, or changed.
+    Raises ``UnsealError`` if it was sealed to another key, or is not a token.
     """
     try:
         plain = unseal_as_owner(sealed, private_key)
@@ -97,4 +115,7 @@ def open_token(sealed: bytes, private_key: bytes) -> EntitlementToken:
         raise
     except Exception as e:  # PyNaCl's errors, which are not importable without it
         raise UnsealError(f"Token was not sealed to this key, or was changed: {e}") from e
-    return deserialize_token(plain.decode("utf-8"))
+    try:
+        return deserialize_token(plain.decode("utf-8"))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise UnsealError(f"What was sealed is not a token: {type(e).__name__}") from e

@@ -11,15 +11,17 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 ### Added
 - `MemoryShard.origin` is optional. Without it, `shard_id` covers atoms and scope only.
 - `ShardStore.attest()` records that an agent vouches for a stored shard, or denies it, with its session, trace link, confidence, source and signature. `ShardStore.attestations()` lists them. An attestation is an ordinary shard that names an origin. A change of mind points at the record it replaces.
-- `hydrate_with_entitlement()` and `hydrate_job()` take `trusted_keys`. Every shard then needs one of those signing keys behind it, by its own signature or a signed attestation, or the call is refused ([#117](https://github.com/aaronmarkham/spiritwriter-core/issues/117)). Without it, nothing checks who wrote a shard, as before. `ShardStore.vouched_by()` is the same check on its own.
+- `hydrate_with_entitlement()` and `hydrate_job()` take `trusted_keys`. Every shard then has to be found and needs one of those signing keys behind it, by its own signature or a signed attestation, or the call is refused ([#117](https://github.com/aaronmarkham/spiritwriter-core/issues/117)). Without it, nothing checks who wrote a shard, as before. `ShardStore.vouched_by()` is the same check on its own.
+- `package_job()` takes a `private_key` and signs both shards, so a runner can check them.
+- `ShardStore.put()` takes `trusted_keys`. A signed shard then replaces a stored copy that isn't signed by one of them.
 - `seal_token()` and `open_token()` send an entitlement token to one agent. A plain token works for whoever holds it.
-- `key_card()` and `opening_key()` tie the key an agent opens things with to the key it signs with, so a token isn't sealed to an impostor.
+- `key_card()` and `opening_key()` tie the key an agent opens things with to the key it signs with, so a token isn't sealed to an impostor. A card can be withdrawn.
 - `examples/07_deliver_a_skill` publishes a skill for one agent, and shows another agent, a forged skill and a withdrawn one being refused.
 
 ### Changed
 - Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
-- `prune_expired()` keeps an attestation for as long as the shard it is about.
-- Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says.
+- `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good.
+- Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says. `hydrate_job()` now also checks the token's scopes, which it never did. A bad copy fetched from the network no longer blocks a good one.
 - A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
 
 ### Compatibility

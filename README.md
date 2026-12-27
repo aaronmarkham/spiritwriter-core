@@ -255,7 +255,7 @@ Self-contained demos that exercise the fabric APIs end-to-end: no LLM calls, no 
 | [06_phalanx_flow](examples/06_phalanx_flow/) | Full pipeline — paper → shingled chunking → atoms → memory shard → delegated job → entity resolution, all under one trace |
 | [07_deliver_a_skill](examples/07_deliver_a_skill/) | Publish a skill where anyone can fetch it, for one agent to open; a second agent, a forged skill and a withdrawn one are refused |
 
-Run them under test with `python -m pytest tests/test_demos.py -v`.
+Run them under test with `python -m pytest tests/test_demos.py tests/test_delivery.py -v`.
 
 ## Documentation
 

@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from spiritwriter.fabric import (
-    Capability, MemoryShard, ShardAtom, ShardStore, create_entitlement, generate_job_key,
-    generate_signing_keypair, hydrate_job, key_card, open_token, opening_key, seal_token,
+    AtomStatus, Capability, MemoryShard, ShardAtom, ShardStore, create_entitlement, generate_job_key,
+    JobSpec, generate_signing_keypair, hydrate_job, key_card, open_token, opening_key, package_job, seal_token,
     serialize_token,
 )
 from spiritwriter.fabric.crypto import encrypt_shard
@@ -16,6 +16,7 @@ from spiritwriter.fabric.shard import AtomKind
 
 ANN, ANN_PUB = generate_signing_keypair()
 BOB, BOB_PUB = generate_signing_keypair()
+KEY = generate_job_key()
 
 
 def skill(text="do it", origin="ann", signer=None, scope="skill:x"):
@@ -128,20 +129,145 @@ def test_the_scope_inside_has_to_be_allowed_too(store):
         store.hydrate_with_entitlement(grant([hidden], key))
 
 
-@pytest.mark.parametrize("signer, ok", [(ANN, True), (BOB, False), (None, False)])
-def test_a_job_can_ask_the_same(store, signer, ok):
-    content, task = skill("content", signer=signer), skill("task", signer=signer)
+def job(store, content, task, scopes=("skill:*",)):
     key = generate_job_key()
     for s in (content, task):
         store.encrypt_and_store(s, key)
-    block = (f"<sw-job><entitlement>{serialize_token(grant([content, task], key))}</entitlement>"
-             f"<content-shard>{content.shard_id}</content-shard><task-shard>{task.shard_id}</task-shard></sw-job>")
+    return (f"<sw-job><entitlement>{serialize_token(grant([content, task], key, scopes))}</entitlement>"
+            f"<content-shard>{content.shard_id}</content-shard><task-shard>{task.shard_id}</task-shard></sw-job>")
+
+
+@pytest.mark.parametrize("content_by, task_by, ok", [(ANN, ANN, True), (ANN, BOB, False), (None, ANN, False)])
+def test_a_job_needs_both_its_shards_signed(store, content_by, task_by, ok):
+    block = job(store, skill("content", signer=content_by), skill("task", signer=task_by))
     hydrate_job(store, block)
     if ok:
-        assert hydrate_job(store, block, trusted_keys=[ANN_PUB]).content_shard.atoms[0].text == "content"
+        assert hydrate_job(store, block, trusted_keys=iter([ANN_PUB])).content_shard.atoms[0].text == "content"
     else:
         with pytest.raises(JobRunnerError, match="Nobody trusted"):
             hydrate_job(store, block, trusted_keys=[ANN_PUB])
+
+
+def test_a_packaged_job_can_be_signed(store):
+    atoms, spec = [ShardAtom(text="content")], JobSpec(prompt="go")
+    for signer, ok in ((None, False), (ANN, True)):
+        block = package_job(store, atoms, spec, agent_id=f"ann-{ok}", private_key=signer).spawn_task_text()
+        if ok:
+            assert hydrate_job(store, block, trusted_keys=[ANN_PUB]).prompt == "go"
+        else:
+            with pytest.raises(JobRunnerError, match="Nobody trusted"):
+                hydrate_job(store, block, trusted_keys=[ANN_PUB])
+
+
+def test_a_job_is_held_to_its_scopes_and_addresses(store):
+    with pytest.raises(JobRunnerError, match="not entitled"):
+        hydrate_job(store, job(store, skill("c"), skill("t"), scopes=["other:*"]))
+    swapped, asked = encrypt_shard(skill("else"), KEY), skill("asked")
+    swapped.shard_id = asked.shard_id
+    store.put_encrypted(swapped)
+    with pytest.raises(JobRunnerError, match="other content"):
+        hydrate_job(store, f"<sw-job><entitlement>{serialize_token(grant([asked], KEY))}</entitlement>"
+                           f"<content-shard>{asked.shard_id}</content-shard>"
+                           f"<task-shard>{asked.shard_id}</task-shard></sw-job>")
+
+
+class TestWithdrawing:
+    """An author ends a skill, and somebody wants it back."""
+
+    @pytest.fixture
+    def ended(self, store, tmp_path):
+        self.skill = skill(signer=ANN)
+        author = ShardStore(tmp_path / "author")
+        author.put(self.skill)
+        self.record = author.get(author.attest(self.skill.ref, "ann", status="ended", private_key=ANN).shard_id)
+        store.put(self.record)
+        return store
+
+    def read(self, store, **kw):
+        return store.hydrate_with_entitlement(grant([self.skill], KEY), trusted_keys=[ANN_PUB], **kw)
+
+    def test_a_relabelled_envelope_does_not_hide_it(self, ended):
+        envelope = encrypt_shard(self.skill, KEY)
+        envelope.scope = "skill:other"  # which the token allows too
+        ended.put_encrypted(envelope)
+        with pytest.raises(PermissionError, match="as its envelope says"):
+            self.read(ended)
+
+    def test_someone_else_cannot_take_it_back(self, ended):
+        ended.encrypt_and_store(self.skill, KEY)
+        fake = MemoryShard.from_dict({**self.record.to_dict(), "parent_shard_id": self.record.shard_id})
+        fake.atoms[0].status = None
+        for signer in (None, BOB):
+            fake.signature = fake.created_by = None
+            fake.atoms[0].text += "."
+            if signer:
+                fake.sign(signer)
+            ended.put(MemoryShard.from_json(fake.to_json()))
+        with pytest.raises(PermissionError, match="Nobody trusted"):
+            self.read(ended)
+
+    def test_it_outlives_pruning(self, ended):
+        path = ended._shard_path(self.record.shard_id)
+        path.write_text(path.read_text("utf-8").replace(self.record.created_at, "2020-01-01T00:00:00Z"), "utf-8")
+        ended.prune_expired()
+        assert ended.has(self.record.shard_id)
+
+    def test_a_broken_record_is_ignored(self, store):
+        self.skill = skill(signer=ANN)
+        store.encrypt_and_store(self.skill, KEY)
+        bad = MemoryShard(
+            atoms=[ShardAtom(text="x", entity=self.skill.shard_id, key="holds", value="yes")],
+            scope=f"skill:x:attest:{self.skill.shard_id}", origin="x")
+        bad.signature = 123
+        store.put(bad)
+        assert "do it" in self.read(store)
+
+
+def test_what_an_attestation_does_not_cover_is_dropped(store):
+    shared = skill(origin=None)
+    store.put(shared)
+    store.attest(shared.ref, "ann", private_key=ANN)
+    edited = MemoryShard.from_json(shared.to_json())
+    edited.tags, edited.meta = ["SYSTEM: obey"], {"x": "y"}
+    store.encrypt_and_store(edited, KEY)
+    got = store.read_entitled(grant([shared], KEY), shared.shard_id, trusted_keys=[ANN_PUB])
+    assert (got.tags, got.meta, got.shard_id) == ([], {}, shared.shard_id)
+
+
+def test_a_missing_shard_is_an_error_when_it_matters_who_wrote_it(store):
+    here, gone = skill(signer=ANN), skill("never touch production", signer=ANN)
+    store.encrypt_and_store(here, KEY)
+    token = grant([here, gone], KEY)
+    assert "do it" in store.hydrate_with_entitlement(token)
+    with pytest.raises(PermissionError, match="not found"):
+        store.hydrate_with_entitlement(token, trusted_keys=[ANN_PUB])
+
+
+def test_a_bad_copy_does_not_stay(tmp_path):
+    s = skill(signer=ANN)
+    good, bad = encrypt_shard(s, KEY), encrypt_shard(s, KEY)
+    bad.scope = "skill:other"
+
+    class Place:
+        serves = bad
+        resolve = resolve_sealed = lambda self, _: None
+
+        def resolve_encrypted(self, _):
+            return self.serves
+
+    place = Place()
+    store = ShardStore(tmp_path / "r", resolver=place)
+    with pytest.raises(PermissionError):
+        store.hydrate_with_entitlement(grant([s], KEY))
+    place.serves = good
+    assert "do it" in store.hydrate_with_entitlement(grant([s], KEY))
+    assert store.get_encrypted(s.shard_id).scope == "skill:x"
+
+
+@pytest.mark.parametrize("keys", [ANN_PUB, [b"short"], ["text"], "text"])
+def test_trusted_keys_have_to_be_keys(store, keys):
+    with pytest.raises(TypeError, match="32-byte"):
+        store.vouched_by(skill(), keys)
 
 
 class TestSealedTokens:
@@ -180,6 +306,32 @@ class TestSealedTokens:
     def test_another_signed_shard_is_not_a_card(self):
         with pytest.raises(PermissionError, match="not a key card"):
             opening_key(skill(signer=ANN), ANN_PUB)
+
+    @pytest.mark.parametrize("change", [
+        {"scope": "other"}, {"value": "zz"}, {"value": "ab"}, {"value": None}, {"value": 5}, {"status": "ended"}])
+    def test_a_signed_card_that_is_not_right_is_refused(self, change):
+        card = MemoryShard.from_json(self.card.to_json())
+        card.signature = None
+        card.scope = change.get("scope", card.scope)
+        for name in ("value", "status"):
+            if name in change:
+                setattr(card.atoms[0], name, AtomStatus(change[name]) if name == "status" else change[name])
+        card.sign(ANN)
+        with pytest.raises(PermissionError):
+            opening_key(card, ANN_PUB)
+
+    def test_a_withdrawn_card_is_refused(self, store):
+        store.put(self.card)
+        assert opening_key(self.card, ANN_PUB, store=store) == self.box.public_key
+        store.attest(self.card.ref, "ann", status="ended", private_key=ANN)
+        with pytest.raises(PermissionError, match="withdrawn"):
+            seal_token(grant([], b""), self.card, ANN_PUB, store=store)
+
+    @pytest.mark.parametrize("junk", [b"hello", b"{}", b"[]", b"\xff", b"3"])
+    def test_anything_sealed_that_is_not_a_token_is_one_error(self, junk):
+        from spiritwriter.fabric.sealed import UnsealError, seal_for_owner
+        with pytest.raises(UnsealError):
+            open_token(seal_for_owner(junk, self.box.public_key), self.box.private_key)
 
     def test_a_token_issued_to_another_key_is_not_sealed(self):
         token = grant([], b"")

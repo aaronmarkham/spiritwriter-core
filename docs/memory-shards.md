@@ -172,7 +172,7 @@ for record in store.attestations(ref):
     print(record.origin, record.session, record.atoms[0].status)
 ```
 
-- Saying the same thing twice from one session records it once.
+- Saying the same thing twice from one session records it once. Each signed record has its own address, so the same words signed in two stores are two records.
 - Saying something else from that session replaces it. Both records stay, and `parent_shard_id` of the new one points at the old one, so you can tell the latest word. Another session, or another key, is counted as another voice.
 - Attestations last as long as the shard they are about.
 - Only the shard's own scope is searched, because write access goes by scope. If the shard isn't in this store, pass its `ShardRef`, not just the ID.
