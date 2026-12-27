@@ -4,6 +4,16 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [0.12.7] — 2026-12-26
+
+**The MCP server runs on version 2 of the `mcp` package.** It had failed to start on new installs since that came out in July 2026.
+
+### Added
+- An `mcp` extra: `pip install "spiritwriter[mcp]"`. Versions 1 and 2 both work. Without the package, the error says what to install.
+
+### Fixed
+- Version 2 runs tool calls in threads, which would have broken the hash chain of the server's trace. Calls now run one at a time.
+
 ## [0.12.6] — 2026-12-26
 
 **Named refs switch in one step** ([#110](https://github.com/aaronmarkham/spiritwriter-core/issues/110)). A process reading a ref while another moved it could find it empty.

@@ -5,13 +5,14 @@ Bare MCP server wrapping ShardStore methods with auto-tracing.
 Every tool call emits a trace event automatically.
 
 Usage (stdio, for CC integration):
-    python3 spiritwriter_mcp/server.py --store /path/to/shards
+    pip install "spiritwriter[mcp]"
+    python3 -m spiritwriter_mcp.server --store /path/to/shards
 
 Register in ~/.claude/settings.json:
     "mcpServers": {
         "spiritwriter": {
             "command": "python3",
-            "args": ["/path/to/spiritwriter-core/spiritwriter_mcp/server.py", "--store", "/path/to/shards"]
+            "args": ["-m", "spiritwriter_mcp.server", "--store", "/path/to/shards"]
         }
     }
 """
@@ -22,10 +23,17 @@ import argparse
 import functools
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.mcpserver import MCPServer          # mcp 2.x
+except ImportError:
+    try:
+        from mcp.server.fastmcp import FastMCP as MCPServer  # mcp 1.x, same thing by its old name
+    except ImportError as exc:
+        raise ImportError('The MCP server needs the mcp package: pip install "spiritwriter[mcp]"') from exc
 
 from spiritwriter.fabric.shard import (
     AtomKind,
@@ -42,15 +50,24 @@ store: ShardStore | None = None
 emitter: TraceEmitter | None = None
 
 # === Server ===
-mcp = FastMCP("spiritwriter")
+mcp = MCPServer("spiritwriter")
 
 
 # === Auto-trace decorator ===
+
+# mcp 2.x runs tools in threads, so two calls can land at once. One at a time
+# keeps each call next to its result, and the trace's hash chain in one piece.
+_one_at_a_time = threading.Lock()
+
 
 def traced(fn):
     """Wrap an MCP tool handler with automatic trace events."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
+        with _one_at_a_time:
+            return run(*args, **kwargs)
+
+    def run(*args, **kwargs):
         tool_name = fn.__name__
         if emitter:
             emitter.emit("mcp_call",

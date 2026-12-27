@@ -28,7 +28,7 @@ pip install "spiritwriter[network]"     # + IPFS backend
 pip install "spiritwriter[s3]"          # + S3 backend
 ```
 
-Python 3.9+. To work on it: `pip install -e ".[dev,sealed,network,pdf]"`.
+Python 3.9+. To work on it: `pip install -e ".[dev,sealed,network,pdf,mcp]"`.
 
 ## Is this the same thing?
 
@@ -192,11 +192,11 @@ It is **not** an agent framework, a vector database, or a consensus protocol. It
 **From Python,** as above. **From an agent,** by reading a skill: each capability has one in [`skills/`](skills/). **Over MCP,** for any client that speaks it:
 
 ```bash
-pip install spiritwriter "mcp<2"
+pip install "spiritwriter[mcp]"          # Python 3.10+
 python -m spiritwriter_mcp.server --store ./shards --trace ./mcp-trace.jsonl
 ```
 
-The server has ten tools for shards, refs, checkpoints and results. With `--trace` it records every call. It doesn't run on version 2 of the `mcp` package yet.
+The server has ten tools for shards, refs, checkpoints and results. With `--trace` it records every call.
 
 ## Built on it
 

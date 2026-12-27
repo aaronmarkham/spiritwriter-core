@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spiritwriter"
-version = "0.12.6"
+version = "0.12.7"
 description = "Computed identity, provable traces, scoped delegation and content-addressed memory for agents that share no central authority. Local-first"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -50,6 +50,7 @@ pdf = ["pymupdf>=1.24.0"]
 sealed = ["PyNaCl>=1.5.0"]
 network = ["requests>=2.28"]
 s3 = ["boto3>=1.26"]
+mcp = ["mcp>=1.2; python_version >= '3.10'"]
 strands = ["strands-agents>=0.1.0"]
 mempalace = ["mempalace>=3.0.0"]
 dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
