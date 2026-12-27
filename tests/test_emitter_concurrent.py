@@ -45,7 +45,7 @@ def _worker(path: str, agent_id: str, n: int) -> None:
 class TestConcurrentEmit:
     def test_many_processes_one_valid_chain(self, tmp_path):
         path = str(tmp_path / "trace.jsonl")
-        ctx = mp.get_context("fork")
+        ctx = mp.get_context("spawn")
         procs = [ctx.Process(target=_worker, args=(path, f"agent-{p}", 25)) for p in range(6)]
         for p in procs:
             p.start()
