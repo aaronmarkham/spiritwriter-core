@@ -108,6 +108,7 @@ Content-addressed shard storage.
 - `resolve(ref) -> MemoryShard | None` — Resolve ref to shard
 - `resolve_many(refs) -> list[MemoryShard]` — Batch resolve (skips missing)
 - `hydrate(refs) -> str` — Resolve + render context
+- `put_many(shards, *, trusted_keys=None) -> list[ShardRef]` — Store many shards (a list or a generator) and update the index once. Use it for more than a few hundred: `put()` rewrites the index each time
 - `by_scope(scope) -> list[MemoryShard]` — All shards in scope
 - `list_scopes() -> list[str]` — All scopes
 - `iter_all() -> Iterator[MemoryShard]` — Iterate all shards

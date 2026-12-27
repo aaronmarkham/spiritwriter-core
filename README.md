@@ -197,7 +197,7 @@ assert {r.origin for r in store.attestations(ref)} == {"ann", "bob"}  # two voic
 - **Nothing is overwritten.** A new shard can point back to the one it replaces. Named refs give you "the latest" without losing what came before.
 - **Conditions stay attached.** An atom can say it only holds at noon, is disputed, or is no longer true, and the prompt says so too.
 - **Old things expire** when you want them to: 90 days, 14 days, a day, a few hours, or never.
-- **It is files.** Plain JSON on disk, laid out like Git. Share it over a private IPFS swarm or S3 if you need to.
+- **It is files.** Plain JSON on disk, laid out like Git. Share it over a private IPFS swarm or S3 if you need to. [39,625 pages of documentation](docs/benchmarks/docs-corpus.md) went in in 76 seconds, with no database.
 
 **Deeper:** [Memory Shards](docs/memory-shards.md), [Shard Store](docs/shard-store.md), [Network Distribution](docs/network-distribution.md).
 

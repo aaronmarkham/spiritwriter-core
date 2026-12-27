@@ -57,6 +57,7 @@ shard = MemoryShard(
 )
 
 ref = store.put(shard)               # idempotent — same content, no-op
+refs = store.put_many(shards)        # a large collection: updates the index once
 retrieved = store.get(ref.shard_id)  # by content address
 exists = store.has(ref.shard_id)
 store.delete(ref.shard_id)           # removes file and updates scope index

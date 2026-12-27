@@ -374,15 +374,21 @@ class ShardStore:
         )
         _sweep_stale_tmp(self.root, "index.json.*.tmp")
 
-    def _index_add(self, scope: str, shard_id: str) -> None:
-        """Ensure ``shard_id`` is listed under ``scope``. Idempotent."""
+    def _index_add(self, entries: Iterable[tuple[str, str]]) -> None:
+        """Ensure each ``(scope, shard_id)`` is listed. Idempotent."""
         with self._index_lock():
             index = self._load_index()
-            scope_shards = index.setdefault(scope, [])
-            if shard_id not in scope_shards:
-                scope_shards.append(shard_id)
-                self._save_index(index)
-            elif self._index_needs_heal():
+            listed: dict[str, set[str]] = {}
+            changed = False
+            for scope, shard_id in entries:
+                ids = index.setdefault(scope, [])
+                if scope not in listed:
+                    listed[scope] = set(ids)
+                if shard_id not in listed[scope]:
+                    ids.append(shard_id)
+                    listed[scope].add(shard_id)
+                    changed = True
+            if changed or self._index_needs_heal():
                 self._save_index(index)
 
     def _index_needs_heal(self) -> bool:
@@ -453,10 +459,42 @@ class ShardStore:
         ``trusted_keys`` when you take in a signed shard from elsewhere, such as
         a withdrawal: it then replaces a stored copy that none of them signed.
         """
+        self._write(shard, [] if trusted_keys is None else _public_keys(trusted_keys))
+
+        # Always ensure it is indexed, even if the file already existed: a
+        # crash after the file write must not leave the shard unindexed.
+        self._index_add([(shard.scope, shard.shard_id)])
+
+        return shard.ref
+
+    def put_many(self, shards: Iterable[MemoryShard], *, trusted_keys: Iterable[bytes] | None = None) -> list[ShardRef]:
+        """Store many shards and update the index once. Returns their refs, in order.
+
+        The index is one file, and :meth:`put` rewrites it for every new shard,
+        so saving a large collection one at a time gets slower as it grows. Use
+        this for more than a few hundred.
+
+        ``shards`` may be a generator, and is not held in memory. If it raises
+        partway, or a shard is refused, what was already written is indexed
+        before the error reaches you. If the process is killed, run it again or
+        call :meth:`reindex`: until then the written shards can be read by id,
+        but :meth:`by_scope` doesn't list them.
+        """
         keys = [] if trusted_keys is None else _public_keys(trusted_keys)
+        refs: list[ShardRef] = []
+        try:
+            for shard in shards:
+                self._write(shard, keys)
+                refs.append(shard.ref)
+        finally:
+            if refs:
+                self._index_add((r.scope, r.shard_id) for r in refs)
+        return refs
+
+    def _write(self, shard: MemoryShard, keys: list[bytes]) -> None:
+        """Write one shard's file, unless a copy that should stay is already there."""
         shard._check()
-        shard_id = shard.shard_id
-        path = self._shard_path(shard_id)
+        path = self._shard_path(shard.shard_id)
 
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -465,12 +503,6 @@ class ShardStore:
             _atomic_write_text(path, shard.to_json())
         elif shard.origin is None:
             self._keep_longer(shard)
-
-        # Always ensure it is indexed, even if the file already existed: a
-        # crash after the file write must not leave the shard unindexed.
-        self._index_add(shard.scope, shard_id)
-
-        return shard.ref
 
     def _keep_longer(self, shard: MemoryShard) -> None:
         """Raise the stored copy's decay class to that of ``shard`` if it lives longer."""
@@ -918,7 +950,7 @@ class ShardStore:
             _atomic_write_text(path, encrypted.to_json())
 
         # Scope is visible even when encrypted
-        self._index_add(encrypted.scope, encrypted.shard_id)
+        self._index_add([(encrypted.scope, encrypted.shard_id)])
 
         return encrypted.shard_id
 
@@ -1014,7 +1046,7 @@ class ShardStore:
                 raise
             shard = opened(fresh)
             _atomic_write_text(self._encrypted_path(shard_id), fresh.to_json())
-            self._index_add(fresh.scope, shard_id)
+            self._index_add([(fresh.scope, shard_id)])
             return shard
 
     def _entitled(
@@ -1093,7 +1125,7 @@ class ShardStore:
             _atomic_write_text(path, sealed.to_json())
 
         # Scope is visible even when sealed
-        self._index_add(sealed.scope, sealed.shard_id)
+        self._index_add([(sealed.scope, sealed.shard_id)])
 
         return sealed.shard_id
 
