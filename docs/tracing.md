@@ -311,7 +311,7 @@ TraceEmitter("session-abc", agent_id, "/var/trace/session-abc.jsonl", concurrent
 )
 ```
 
-Each `emit()` takes an exclusive `flock` on the file, reads the chain head from the last line, appends, and fsyncs before releasing. A concurrent emitter pointed at an existing file continues that file's chain rather than starting a second one. If the last line is torn (a writer died mid-append) or isn't a hashed event, `emit()` raises `TraceChainError` instead of forking the chain. Concurrent mode is POSIX-only; on Windows it raises `NotImplementedError`, so give each writer its own file there.
+Each `emit()` takes an exclusive lock on the file, reads the chain head from the last line, appends, and fsyncs before releasing. A concurrent emitter pointed at an existing file continues that file's chain rather than starting a second one. If the last line is torn (a writer died mid-append) or isn't a hashed event, `emit()` raises `TraceChainError` instead of forking the chain. It works on Linux, macOS and Windows.
 
 Live consumers tail a trace by byte offset:
 

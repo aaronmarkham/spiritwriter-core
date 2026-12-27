@@ -1,6 +1,6 @@
 # Recording Kiro Sessions
 
-`spiritwriter-kiro-hook` records [Kiro](https://kiro.dev) sessions (IDE and CLI) as hash-chained traces in the same frame schema as the Claude Code recorder, so existing readers and `verify_chain` work unchanged. Every frame carries `source: "kiro"`. Needs POSIX (Linux, macOS).
+`spiritwriter-kiro-hook` records [Kiro](https://kiro.dev) sessions (IDE and CLI) as hash-chained traces in the same frame schema as the Claude Code recorder, so existing readers and `verify_chain` work unchanged. Every frame carries `source: "kiro"`. `install` needs Linux or macOS, because the hook commands it writes are for a POSIX shell. The recorder itself also runs on Windows: register `spiritwriter-kiro-hook --event TRIGGER` by hand.
 
 ```bash
 pip install spiritwriter                 # provides the spiritwriter-kiro-hook command

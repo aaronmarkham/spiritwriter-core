@@ -2,7 +2,7 @@
 # Spiritwriter Core CI — runs on every pull request to main
 #
 # Two jobs:
-#  - test:   pytest against this PR's code on Python 3.12. Blocking.
+#  - test:   pytest against this PR's code on Python 3.12, on Linux and Windows. Blocking.
 #  - canary: build zeitghost against this PR's sw-core. Non-blocking (informational).
 #            Designed to surface downstream breakage early without holding up PRs
 #            when zeitghost is red for unrelated reasons.
@@ -34,8 +34,15 @@ permissions:
 
 jobs:
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Test, os: ubuntu-latest}
+          - {name: Test (Windows), os: windows-latest}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -48,7 +55,8 @@ jobs:
         run: pip install -e ".[dev,sealed,network,pdf,mcp]"
 
       - name: Run tests
-        run: python -m pytest tests/ -v --tb=short
+        # Say where a test is after two minutes, instead of hanging without a word.
+        run: python -m pytest tests/ -v --tb=short -o faulthandler_timeout=120
 
   canary:
     name: Downstream canary (zeitghost)

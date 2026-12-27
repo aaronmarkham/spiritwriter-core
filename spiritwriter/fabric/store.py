@@ -28,6 +28,7 @@ from typing import Callable, Iterable, Iterator, TypeVar
 
 from cryptography.exceptions import InvalidSignature
 
+from spiritwriter.fabric._filelock import exclusive
 from spiritwriter.fabric.emitter import parse_trace_ref
 from spiritwriter.fabric.shard import (
     AtomKind, AtomStatus, DecayClass, MemoryShard, ShardAtom, ShardRef,
@@ -39,12 +40,6 @@ from spiritwriter.fabric.entitlement import (
     is_expired, get_shard_key, Capability,
 )
 from spiritwriter.fabric.network import NetworkResolver
-
-try:  # POSIX
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None  # type: ignore[assignment]
-    import msvcrt
 
 logger = logging.getLogger(__name__)
 
@@ -77,9 +72,6 @@ def _statement(record: MemoryShard) -> tuple:
 # Temp files left by a killed writer are only swept once this old, so a live
 # writer's in-flight temp file is never removed.
 _STALE_TMP_SECS = 3600
-
-# Seconds to wait for the index lock on Windows before giving up.
-_WIN_LOCK_TIMEOUT = 30.0
 
 # Windows refuses to replace or delete a file while a reader has it open, and
 # to open one that is being replaced, so try again for a while. Elsewhere a
@@ -283,8 +275,7 @@ class ShardStore:
         """Exclusive advisory lock around index read-modify-write cycles.
 
         Serializes writers across processes and threads via a sidecar
-        ``index.json.lock`` file: ``fcntl.flock`` on POSIX, ``msvcrt.locking``
-        on Windows. Reentrant per lock file within a thread, so a mutator may
+        ``index.json.lock`` file. Reentrant per lock file within a thread, so a mutator may
         call another and several stores on one root can nest. The lock file
         is never deleted — removing it would let two processes lock
         different inodes.
@@ -298,39 +289,12 @@ class ShardStore:
                 finally:
                     state.depth -= 1
                 return
-            with open(self._lock_path, "a+b") as f:
-                if fcntl is not None:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                else:  # pragma: no cover - Windows
-                    self._win_lock(f)
+            with open(self._lock_path, "a+b") as f, exclusive(f.fileno(), at=0):
                 state.depth = 1
                 try:
                     yield
                 finally:
                     state.depth = 0
-                    if fcntl is not None:
-                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                    else:  # pragma: no cover - Windows
-                        f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-
-    def _win_lock(self, f) -> None:  # pragma: no cover - Windows
-        """Lock byte 0 of ``f``. Retry only while another process holds it."""
-        deadline = time.monotonic() + _WIN_LOCK_TIMEOUT
-        while True:
-            try:
-                f.seek(0)
-                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                return
-            except OSError as exc:
-                if exc.errno not in (errno.EACCES, errno.EDEADLK):
-                    raise
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(
-                        f"Timed out after {_WIN_LOCK_TIMEOUT:.0f}s waiting "
-                        f"for shard index lock {self._lock_path}"
-                    ) from exc
-                time.sleep(0.05)
 
     def _read_index(self) -> dict[str, list[str]] | None:
         """Parse index.json. ``None`` if absent; ``ValueError`` if corrupt.

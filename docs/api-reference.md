@@ -411,7 +411,7 @@ an orbit digest or with a plain content hash of the same bytes.
 
 ### `TraceEmitter(run_id, agent_id, out_path, signer=None, *, cap_id=None, cap_chain=None, subject_thumbprint=None, role=None, concurrent=False)`
 
-Hash-chained JSONL event emitter. `concurrent=True` (POSIX) lets many processes or instances append to one file: each `emit()` locks the file and reads the chain head from its last line. See [tracing.md](tracing.md#multiple-writers-and-live-following).
+Hash-chained JSONL event emitter. `concurrent=True` lets many processes or instances append to one file: each `emit()` locks the file and reads the chain head from its last line. See [tracing.md](tracing.md#multiple-writers-and-live-following).
 
 **Core:**
 - `emit(event_type, **kwargs) -> dict` — Emit custom event

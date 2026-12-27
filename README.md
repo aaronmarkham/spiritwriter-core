@@ -115,7 +115,7 @@ Someone who controls the file could still rewrite the whole chain, or cut events
 | Claude Code | `spiritwriter-claude-hook` | [skills/claude-code](skills/claude-code/SKILL.md) |
 | Kiro (IDE and CLI) | `spiritwriter-kiro-hook install` | [docs/kiro.md](docs/kiro.md) |
 
-Both need Linux or macOS. A shard can cite the session it was learned in, so a claim leads back to the work behind it.
+Both record on Linux, macOS and Windows. The Kiro install command needs Linux or macOS. A shard can cite the session it was learned in, so a claim leads back to the work behind it.
 
 **Deeper:** [Tracing](docs/tracing.md), [Traced Workflows](docs/traced-workflows.md), and [Android APK audits](docs/audit.md), where anyone with the APK can check the findings offline.
 

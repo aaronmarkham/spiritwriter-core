@@ -6,7 +6,9 @@ contributed nothing and a later contradicting one raised no signal.
 """
 
 import json
+import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -34,9 +36,19 @@ SCHEMA = CanonicalSchema(
 )
 
 
+@contextmanager
+def _folder():
+    """A temporary folder. Windows can't delete the database while a registry has it open."""
+    path = tempfile.mkdtemp()
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
 @pytest.fixture
 def registry():
-    with tempfile.TemporaryDirectory() as td:
+    with _folder() as td:
         yield CanonicalRegistry(Path(td) / "r.db", SCHEMA)
 
 
@@ -256,7 +268,7 @@ class TestInertPolicyWarnings:
     """
 
     def test_warns_when_the_schema_does_not_declare_the_field(self, caplog):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             with caplog.at_level("WARNING"):
                 CanonicalRegistry(Path(td) / "r.db", SCHEMA,
                                   policy=ResolutionPolicy(combine_fields={"summary"}))
@@ -264,7 +276,7 @@ class TestInertPolicyWarnings:
         assert "does not declare" in caplog.text
 
     def test_warns_when_the_field_is_an_identity_field(self, caplog):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             with caplog.at_level("WARNING"):
                 CanonicalRegistry(Path(td) / "r.db", SCHEMA,
                                   policy=ResolutionPolicy(combine_fields={"last_name"}))
@@ -272,14 +284,14 @@ class TestInertPolicyWarnings:
         assert "never folded" in caplog.text
 
     def test_no_warning_for_a_declared_foldable_field(self, caplog):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             with caplog.at_level("WARNING"):
                 CanonicalRegistry(Path(td) / "r.db", SCHEMA,
                                   policy=ResolutionPolicy(combine_fields={"notes"}))
         assert "combine_fields" not in caplog.text
 
     def test_no_warning_when_combine_fields_is_empty(self, caplog):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             with caplog.at_level("WARNING"):
                 CanonicalRegistry(Path(td) / "r.db", SCHEMA)
         assert "combine_fields" not in caplog.text
@@ -404,7 +416,7 @@ class TestFoldDoesNotContaminateIdentity:
     """
 
     def test_conflicts_key_never_reaches_ess_overlap(self):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td, conflicts="keep-all")
             seed = {"last_name": "Smith", "first_name": "Ada", "city": "Reno"}
             cid = registry.upsert(seed, registry.resolve(seed), "a", "1")
@@ -424,7 +436,7 @@ class TestFoldDoesNotContaminateIdentity:
             assert again.canonical_id == cid
 
     def test_ess_digest_is_stable_across_folds(self):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             seed = {"last_name": "Smith", "first_name": "Ada"}
             cid = registry.upsert(seed, registry.resolve(seed), "a", "1")
@@ -448,7 +460,7 @@ class TestFoldDoesNotContaminateIdentity:
 
     def test_filling_a_context_field_feeds_later_context_resolution(self):
         """Documented consequence of fill_empty — pinned, not accidental."""
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             seed = {"last_name": "Smith", "first_name": "Ada"}
             cid = registry.upsert(seed, registry.resolve(seed), "a", "1")
@@ -461,7 +473,7 @@ class TestFoldDoesNotContaminateIdentity:
 
 class TestBatchDryRun:
     def test_dry_run_writes_nothing(self):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             seed = {"last_name": "Smith", "first_name": "Ada", "city": "Reno"}
             registry.upsert(seed, registry.resolve(seed), "src-a", "1")
@@ -483,13 +495,13 @@ class TestBatchDryRun:
         seed = {"last_name": "Smith", "first_name": "Ada", "city": "Reno",
                 "source_id": "1"}
 
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             registry.upsert(seed, registry.resolve(seed), "src-a", "1")
             dry = ResolutionReport()
             canonicalize_batch(records, registry, "src-b", dry_run=True, report=dry)
 
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             registry.upsert(seed, registry.resolve(seed), "src-a", "1")
             wet = ResolutionReport()
@@ -506,7 +518,7 @@ class TestBatchDryRun:
                     "source_id": "2"}]
 
         def run():
-            with tempfile.TemporaryDirectory() as td:
+            with _folder() as td:
                 registry = _reg(td)
                 registry.upsert(seed, registry.resolve(seed), "src-a", "1")
                 report = ResolutionReport()
@@ -519,7 +531,7 @@ class TestBatchDryRun:
     def test_report_counts_tiers_and_conflicts(self):
         seed = {"last_name": "Smith", "first_name": "Ada", "city": "Reno",
                 "source_id": "1"}
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             registry.upsert(seed, registry.resolve(seed), "src-a", "1")
             report = ResolutionReport()
@@ -543,7 +555,7 @@ class TestBatchDryRun:
         assert report.identity_conflicts == 0
 
     def test_batch_without_report_still_writes(self):
-        with tempfile.TemporaryDirectory() as td:
+        with _folder() as td:
             registry = _reg(td)
             canonicalize_batch(
                 [{"last_name": "Solo", "first_name": "Han", "source_id": "1"}],

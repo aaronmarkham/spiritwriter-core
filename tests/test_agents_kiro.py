@@ -12,22 +12,28 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
+import time
+import threading
 from pathlib import Path
 
 import pytest
 
 from spiritwriter.agents import kiro
-from spiritwriter.fabric.emitter import fcntl, verify_chain
+from spiritwriter.fabric.emitter import verify_chain
+
+needs_alarm = pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="the watchdog is SIGALRM, which Windows lacks")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "kiro" / "session.jsonl"
-posix_only = pytest.mark.skipif(fcntl is None, reason="recorder uses concurrent mode (POSIX)")
 
 # Built at runtime so no secret-shaped literal sits in the repo.
 AWS_KEY = "AKIA" + "IOSFODNN7EXAMPLE"
 ANT_KEY = "sk-ant-" + "api03-abcdefghijklmnopqrstuvwxyz0123"
+
+posix_shell = pytest.mark.skipif(kiro.WINDOWS, reason="install writes hooks for a POSIX shell")
 
 
 def _mcp_config(ws, *names):
@@ -48,6 +54,7 @@ def _read(path):
 def _isolate(tmp_path, monkeypatch):
     """Keep every test off the real home directory and the real environment."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))  # what "~" is on Windows
     for var in (kiro.TRACE_DIR_ENV, kiro.RAW_ENV, kiro.RAW_FILE_ENV, kiro.RAW_PROMPTS_ENV, kiro.DEBUG_ENV, kiro.KIRO_SESSION_ENV, "USER_PROMPT"):
         monkeypatch.delenv(var, raising=False)
 
@@ -333,8 +340,6 @@ class TestSessionKey:
 
     def test_fallback_without_cwd(self):
         assert kiro.session_key({}).startswith("kiro-")
-
-    @posix_only
     def test_missing_session_id_still_records_one_chain(self, tmp_path):
         kiro.record({"hook_event_name": "SessionStart", "cwd": "/w/a"}, trace_dir=str(tmp_path))
         kiro.record({"hook_event_name": "Stop", "cwd": "/w/a"}, trace_dir=str(tmp_path))
@@ -352,9 +357,6 @@ def _record_all(tmp_path):
         kiro.record(p, trace_dir=str(tmp_path))
     (trace,) = list(tmp_path.glob("*.jsonl"))
     return _read(trace)
-
-
-@posix_only
 class TestRecord:
     def test_fixture_records_one_valid_chain(self, tmp_path):
         events = _record_all(tmp_path)
@@ -385,7 +387,7 @@ class TestRecord:
     def test_write_result_carries_artifact_hash(self, tmp_path):
         ws = tmp_path / "ws"
         (ws / "src").mkdir(parents=True)
-        (ws / "src" / "client.py").write_text("import time\n")
+        (ws / "src" / "client.py").write_bytes(b"import time\n")
         kiro.record({"hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(ws), "tool_name": "fsWrite",
                      "tool_input": {"path": "src/client.py", "text": "import time\n"}, "tool_response": {"success": True}},
                     trace_dir=str(tmp_path / "t"))
@@ -402,8 +404,8 @@ class TestRecord:
     def test_file_permissions(self, tmp_path):
         d = tmp_path / "traces"
         kiro.record({"hook_event_name": "Stop", "session_id": "s1"}, trace_dir=str(d))
-        assert stat.S_IMODE(os.stat(d / "s1.jsonl").st_mode) == 0o600
-        assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+        assert os.name == "nt" or stat.S_IMODE(os.stat(d / "s1.jsonl").st_mode) == 0o600
+        assert os.name == "nt" or stat.S_IMODE(os.stat(d).st_mode) == 0o700
 
     def test_session_id_cannot_escape_trace_dir(self, tmp_path):
         for sid in ("../../etc/passwd", "..", "/abs/path", "a\\b", "." * 5):
@@ -439,15 +441,11 @@ class TestMain:
         monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
         rc = kiro.main(argv)
         return rc, capsys.readouterr()
-
-    @posix_only
     def test_records_and_is_silent(self, tmp_path, monkeypatch, capsys):
         rc, out = self._run(monkeypatch, capsys, json.dumps({"hook_event_name": "SessionStart", "session_id": "s"}),
                             ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and out.err == ""
         assert (tmp_path / "s.jsonl").exists()
-
-    @posix_only
     def test_event_flag_used_when_payload_has_no_name(self, tmp_path, monkeypatch, capsys):
         rc, _ = self._run(monkeypatch, capsys, json.dumps({"session_id": "s"}), ["--event", "Stop", "--dir", str(tmp_path)])
         assert rc == 0
@@ -493,7 +491,7 @@ class TestMain:
         rc, out = self._run(monkeypatch, capsys, '{"session_id": "' + "a" * 50 + '"}', ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and not list(tmp_path.glob("*.jsonl"))
 
-    @posix_only
+    @needs_alarm
     def test_watchdog_ends_a_stalled_hook(self, tmp_path, monkeypatch, capsys):
         import time
         monkeypatch.setattr(kiro, "WATCHDOG_SECONDS", 1)
@@ -502,28 +500,25 @@ class TestMain:
         rc, out = self._run(monkeypatch, capsys, '{"session_id": "s"}', ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and time.time() - t0 < 5
 
-    @posix_only
+    @needs_alarm
     def test_watchdog_is_cancelled_before_the_trace_is_written(self, tmp_path, monkeypatch, capsys):
         """A SIGALRM inside the emit could tear the last line and break the chain, so the alarm
         must be gone once stdin has been read."""
-        import signal
         remaining = []
         monkeypatch.setattr(kiro, "record", lambda *a, **k: remaining.append(signal.alarm(0)))
         rc, _ = self._run(monkeypatch, capsys, '{"session_id": "s"}', ["--dir", str(tmp_path)])
         assert rc == 0 and remaining == [0]
 
-    @posix_only
+    @needs_alarm
     def test_watchdog_is_armed_during_the_stdin_read(self, tmp_path, monkeypatch, capsys):
-        import signal
         seen = []
         monkeypatch.setattr(kiro, "_read_stdin", lambda: (seen.append(signal.alarm(0)), "{}")[1])
         self._run(monkeypatch, capsys, "{}", ["--dir", str(tmp_path)])
         assert seen and seen[0] > 0
 
-    @posix_only
     def test_stdin_that_never_closes_does_not_stall_the_hook(self, tmp_path):
         import time
-        env = dict(os.environ, HOME=str(tmp_path / "h"))
+        env = dict(os.environ, HOME=str(tmp_path / "h"), USERPROFILE=str(tmp_path / "h"))
         p = subprocess.Popen([sys.executable, "-m", "spiritwriter.agents.kiro", "--dir", str(tmp_path)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
         try:
@@ -538,7 +533,7 @@ class TestMain:
         assert (tmp_path / "open-pipe.jsonl").exists()
 
     def test_subprocess_exit_zero_and_empty_stdout(self, tmp_path):
-        env = dict(os.environ, HOME=str(tmp_path / "h"))
+        env = dict(os.environ, HOME=str(tmp_path / "h"), USERPROFILE=str(tmp_path / "h"))
         r = subprocess.run([sys.executable, "-m", "spiritwriter.agents.kiro", "--event", "SessionStart", "--dir", str(tmp_path)],
                            input="}{ garbage", text=True, capture_output=True, env=env, timeout=60)
         assert r.returncode == 0 and r.stdout == "" and r.stderr == ""
@@ -570,7 +565,7 @@ class TestRawCapture:
         assert "novel" in rec["payload_keys"] and rec["payload"]["novel"] == {"deep": 1}
         text = raw.read_text()
         assert AWS_KEY not in text and "hunter2" not in text
-        assert stat.S_IMODE(os.stat(raw).st_mode) == 0o600
+        assert os.name == "nt" or stat.S_IMODE(os.stat(raw).st_mode) == 0o600
 
     def test_flag_enables(self, tmp_path, monkeypatch):
         raw = tmp_path / "raw.jsonl"
@@ -659,6 +654,7 @@ def _install(ws, *args, command="/opt/bin/spiritwriter-kiro-hook"):
     return rc, out.getvalue()
 
 
+@posix_shell
 class TestInstaller:
     def test_writes_one_hook_per_trigger(self, tmp_path):
         rc, _ = _install(tmp_path)
@@ -752,8 +748,8 @@ class TestInstaller:
         assert _install(tmp_path)[0] == 1
         assert (tmp_path / ".kiro" / "hooks").read_text() == "x"
 
-    def test_refuses_without_posix_locking(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(kiro, "fcntl", None)
+    def test_refuses_where_the_command_could_not_run(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(kiro, "WINDOWS", True)
         assert _install(tmp_path)[0] == 1 and not (tmp_path / ".kiro").exists()
 
     def test_workspace_must_exist(self, tmp_path):
@@ -793,7 +789,7 @@ class TestInstaller:
         import shlex
         _install(tmp_path, command=shlex.quote(sys.executable) + " -m spiritwriter.agents.kiro")
         doc = json.loads((tmp_path / ".kiro" / "hooks" / "spiritwriter.json").read_text())
-        env = dict(os.environ, HOME=str(tmp_path / "h"))
+        env = dict(os.environ, HOME=str(tmp_path / "h"), USERPROFILE=str(tmp_path / "h"))
         for h in doc["hooks"]:
             r = subprocess.run(h["action"]["command"], shell=True, input=json.dumps({"session_id": "e2e", "cwd": str(tmp_path)}),
                                text=True, capture_output=True, env=env, timeout=60)
@@ -810,6 +806,7 @@ class TestInstaller:
 # === Hook command guard, lineage, extra triggers =========================
 
 
+@posix_shell
 class TestCommandGuard:
     def test_every_generated_command_ends_with_or_true(self):
         for raw in (False, True):
@@ -881,8 +878,6 @@ class TestLineage:
 
     def test_missing_payload_session_falls_back_to_root(self):
         assert kiro.lineage({}, {"KIRO_SESSION_ID": "root-1"})[:2] == ("root-1", kiro.MAIN_AGENT)
-
-    @posix_only
     def test_root_and_child_events_share_one_chain(self, tmp_path):
         env = {"KIRO_SESSION_ID": "root-1"}
         kiro.record({"hook_event_name": "SessionStart", "session_id": "root-1"}, trace_dir=str(tmp_path), env=env)
@@ -925,6 +920,7 @@ class TestExtraTriggers:
         _, f = kiro.hook_to_event({"hook_event_name": "SessionEnd", "reason": "user_exit"})
         assert f["reason"] == "user_exit"
 
+    @posix_shell
     def test_installer_accepts_extra_triggers_but_does_not_install_them_by_default(self, tmp_path):
         _install(tmp_path)
         path = tmp_path / ".kiro" / "hooks" / "spiritwriter.json"
@@ -932,8 +928,6 @@ class TestExtraTriggers:
         assert _install(tmp_path, "--triggers", ",".join(kiro.INSTALL_TRIGGERS + kiro.EXTRA_TRIGGERS))[0] == 0
         assert [h["trigger"] for h in json.loads(path.read_text())["hooks"]][-6:] == list(kiro.EXTRA_TRIGGERS)
         assert all("matcher" not in h for h in json.loads(path.read_text())["hooks"] if h["trigger"] in kiro.EXTRA_TRIGGERS)
-
-    @posix_only
     def test_extra_triggers_record_a_valid_chain(self, tmp_path):
         for p in ({"hook_event_name": "PreTaskExec", "session_id": "x", "spec_name": "s", "task_name": "t"},
                   {"hook_event_name": "PostFileSave", "session_id": "x", "file_path": "a.py"},
@@ -962,6 +956,7 @@ class TestToolResponse:
                                env={kiro.RESPONSES_ENV: "1"})[1]
         assert f["tool_response"] == {"success": True}
 
+    @posix_shell
     def test_hook_flag_and_installer_option(self, tmp_path):
         assert kiro.hook_command("/x/hook", "PostToolUse", responses=True).startswith("/x/hook --event PostToolUse --responses")
         _install(tmp_path, "--with-responses")
@@ -970,8 +965,6 @@ class TestToolResponse:
         _install(tmp_path)
         doc = json.loads((tmp_path / ".kiro" / "hooks" / "spiritwriter.json").read_text())
         assert not any("--responses" in h["action"]["command"] for h in doc["hooks"])
-
-    @posix_only
     def test_recorded_frame_has_body_only_with_the_flag(self, tmp_path):
         p = {"hook_event_name": "PostToolUse", "session_id": "r", "tool_name": "x", "tool_response": {"success": True, "stdout": "hi"}}
         kiro.record(p, trace_dir=str(tmp_path), env={})
@@ -1007,9 +1000,6 @@ class TestToolResponse:
 def _tool(trace_dir, kind, tool, session="p", agent_session=None, **extra):
     payload = {"hook_event_name": kind, "session_id": agent_session or session, "tool_name": tool, "tool_input": {"path": "a"}, **extra}
     return kiro.record(payload, trace_dir=str(trace_dir), env={"KIRO_SESSION_ID": session})
-
-
-@posix_only
 class TestCallIds:
     def test_post_gets_the_id_of_its_pre(self, tmp_path):
         pre = _tool(tmp_path, "PreToolUse", "fsRead")
@@ -1114,20 +1104,27 @@ class TestCallIds:
         assert not list(tmp_path.glob("*.pending.json"))
 
     def test_the_state_lock_is_exclusive(self, tmp_path):
-        import fcntl as _f
-        trace = str(tmp_path / "s.jsonl")
-        with kiro._state_lock(trace):
-            fd = os.open(kiro._pending_path(trace) + ".lock", os.O_WRONLY)
-            try:
-                with pytest.raises(BlockingIOError):
-                    _f.flock(fd, _f.LOCK_EX | _f.LOCK_NB)
-            finally:
-                os.close(fd)
+        trace, inside, seen = str(tmp_path / "s.jsonl"), [], []
+
+        def hold(n):
+            with kiro._state_lock(trace):
+                inside.append(n)
+                time.sleep(0.05)
+                seen.append(list(inside))
+                inside.remove(n)
+
+        threads = [threading.Thread(target=hold, args=(n,)) for n in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(seen) == 4 and all(len(who) == 1 for who in seen)
 
 
 # === on / off / status ====================================================
 
 
+@posix_shell
 class TestToggle:
     def _file(self, ws):
         return Path(ws) / ".kiro" / "hooks" / "spiritwriter.json"

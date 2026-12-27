@@ -18,7 +18,7 @@ from spiritwriter.fabric import (
     latest_trace_ref,
     parse_trace_ref,
 )
-from spiritwriter.fabric.emitter import TraceChainError, fcntl
+from spiritwriter.fabric.emitter import TraceChainError
 from spiritwriter.fabric.shard import AtomKind
 
 
@@ -397,7 +397,6 @@ def test_colliding_file_names_do_not_borrow_another_sessions_ref(tmp_path):
     assert claude_code.current_trace_ref("a_b", str(tmp_path)) is None
 
 
-@pytest.mark.skipif(fcntl is None, reason="the recorders need POSIX fcntl")
 def test_recorded_subagent_events_cite_the_parent_session(tmp_path):
     base = {"session_id": "sess-1", "hook_event_name": "PreToolUse", "tool_name": "Bash"}
     claude_code.record(base, str(tmp_path))
