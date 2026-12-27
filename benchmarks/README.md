@@ -55,6 +55,10 @@ applies only when you point pytest at this directory.
 
 ## What's Measured
 
+### docs_corpus.py — Real documentation
+
+A script, not a pytest bench. It stores folders of markdown documentation, reads them back, and measures what a later copy adds. Results and how to get the pages: [`docs/benchmarks/docs-corpus.md`](../docs/benchmarks/docs-corpus.md).
+
 ### bench_shard_create.py — Shard Construction
 
 - **MemoryShard creation** at 1-5, 20, 100 atoms

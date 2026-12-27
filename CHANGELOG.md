@@ -9,6 +9,8 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 **The same content has the same address, whoever stores it, and an agent can check who wrote what it is about to act on.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
 
 ### Added
+- `ShardStore.put_many()` stores a large collection and updates the index once. `put()` rewrites the index for every new shard, so it slows down as a store grows.
+- `benchmarks/docs_corpus.py` stores folders of markdown documentation, reads them back, and measures what a later copy of the same docs adds.
 - `MemoryShard.origin` is optional. Without it, `shard_id` covers atoms and scope only.
 - `ShardStore.attest()` records that an agent vouches for a stored shard, or denies it, with its session, trace link, confidence, source and signature. `ShardStore.attestations()` lists them. An attestation is an ordinary shard that names an origin. A change of mind points at the record it replaces.
 - `hydrate_with_entitlement()` and `hydrate_job()` take `trusted_keys`. Every shard then has to be found and needs one of those signing keys behind it, by its own signature or a signed attestation, or the call is refused ([#117](https://github.com/aaronmarkham/spiritwriter-core/issues/117)). Without it, nothing checks who wrote a shard, as before. `ShardStore.vouched_by()` is the same check on its own.
