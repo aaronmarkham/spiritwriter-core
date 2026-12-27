@@ -6,15 +6,20 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 
 ## [0.12.8] — 2026-12-27
 
-**The same content has the same address, whoever stores it.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
+**The same content has the same address, whoever stores it, and an agent can check who wrote what it is about to act on.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
 
 ### Added
 - `MemoryShard.origin` is optional. Without it, `shard_id` covers atoms and scope only.
 - `ShardStore.attest()` records that an agent vouches for a stored shard, or denies it, with its session, trace link, confidence, source and signature. `ShardStore.attestations()` lists them. An attestation is an ordinary shard that names an origin. A change of mind points at the record it replaces.
+- `hydrate_with_entitlement()` and `hydrate_job()` take `trusted_keys`. Every shard then needs one of those signing keys behind it, by its own signature or a signed attestation, or the call is refused ([#117](https://github.com/aaronmarkham/spiritwriter-core/issues/117)). Without it, nothing checks who wrote a shard, as before. `ShardStore.vouched_by()` is the same check on its own.
+- `seal_token()` and `open_token()` send an entitlement token to one agent. A plain token works for whoever holds it.
+- `key_card()` and `opening_key()` tie the key an agent opens things with to the key it signs with, so a token isn't sealed to an impostor.
+- `examples/07_deliver_a_skill` publishes a skill for one agent, and shows another agent, a forged skill and a withdrawn one being refused.
 
 ### Changed
 - Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
 - `prune_expired()` keeps an attestation for as long as the shard it is about.
+- Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says.
 - A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
 
 ### Compatibility

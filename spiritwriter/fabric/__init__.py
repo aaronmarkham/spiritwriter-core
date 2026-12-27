@@ -52,6 +52,7 @@ from spiritwriter.fabric.entitlement import (
     validate_caveat, validate_caveats,
     verify_cap_chain, authorize_chain, issue_delegated,
 )
+from spiritwriter.fabric.delivery import key_card, opening_key, seal_token, open_token
 from spiritwriter.fabric.jobs import (
     JobSpec, PackagedJob, package_job,
 )
@@ -120,6 +121,10 @@ __all__ = [
     "generate_signing_keypair",
     "pubkey_thumbprint",
     "ShardStore",
+    "key_card",
+    "opening_key",
+    "seal_token",
+    "open_token",
     "TraceEmitter",
     "EncryptedShard",
     "DecryptionError",

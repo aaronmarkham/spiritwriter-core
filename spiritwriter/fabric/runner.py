@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from spiritwriter.fabric.shard import (
     MemoryShard, ShardAtom, AtomKind, DecayClass, _now_iso,
@@ -152,11 +152,24 @@ def hydrate_job(
     store: ShardStore,
     task_text: str,
     tracer: TraceEmitter | None = None,
+    *,
+    trusted_keys: Iterable[bytes] | None = None,
 ) -> JobContext:
     """Parse task text, validate entitlement, decrypt shards.
 
     This is the main entry point for a job runner sub-agent.
+
+    With ``trusted_keys``, both shards need one of those Ed25519 public keys
+    behind them (see :meth:`ShardStore.vouched_by`), or the job is refused.
     """
+    trusted = None if trusted_keys is None else list(trusted_keys)
+
+    def check(shard_id: str, shard: MemoryShard) -> None:
+        if shard.shard_id != shard_id:
+            raise JobRunnerError(f"Shard {shard_id} holds other content, {shard.shard_id}")
+        if trusted is not None and store.vouched_by(shard, trusted) is None:
+            raise JobRunnerError(f"Nobody trusted stands behind shard {shard_id}")
+
     token_str, content_id, task_id = parse_job_block(task_text)
 
     # Deserialize and validate token
@@ -187,6 +200,7 @@ def hydrate_job(
     if content_enc is None:
         raise JobRunnerError(f"Content shard {content_id} not found in store")
     content_shard = decrypt_shard(content_enc, content_key)
+    check(content_id, content_shard)
 
     if tracer:
         tracer.shard_decrypted(
@@ -199,6 +213,7 @@ def hydrate_job(
     if task_enc is None:
         raise JobRunnerError(f"Task shard {task_id} not found in store")
     task_shard = decrypt_shard(task_enc, task_key)
+    check(task_id, task_shard)
 
     if tracer:
         tracer.shard_decrypted(

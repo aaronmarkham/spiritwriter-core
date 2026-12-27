@@ -24,7 +24,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Iterable, Iterator, TypeVar
 
 from cryptography.exceptions import InvalidSignature
 
@@ -972,13 +972,58 @@ class ShardStore:
 
     # === Entitlement-Aware Hydration ===
 
-    def hydrate_with_entitlement(self, token: EntitlementToken) -> str:
+    def vouched_by(self, shard: MemoryShard, trusted_keys: Iterable[bytes]) -> bytes | None:
+        """Which of these Ed25519 public keys stands behind a shard, if any does.
+
+        A key stands behind a shard it signed, or one it vouched for with a
+        signed :meth:`attest` in this store. If any of the keys says the shard
+        does not hold, or no longer does, that wins and nobody stands behind it.
+        """
+        def signed(r: MemoryShard, key: bytes) -> bool:
+            try:
+                return r.verify(key)
+            except (ValueError, InvalidSignature):
+                return False
+
+        keys = list(dict.fromkeys(trusted_keys))
+        said = [(r, k) for r in self.attestations(shard.ref) for k in keys if signed(r, k)]
+        # A later word from the same voice replaces an earlier one.
+        replaced = {(r.parent_shard_id, k) for r, k in said}
+        standing = [(r, k) for r, k in said if (r.shard_id, k) not in replaced]
+        if any(a.status is not None for r, _ in standing for a in r.atoms):
+            return None
+        return next((k for k in keys if signed(shard, k)), standing[0][1] if standing else None)
+
+    def _check_entitled(
+        self, token: EntitlementToken, shard_id: str, shard: MemoryShard, trusted_keys: list[bytes] | None,
+    ) -> None:
+        """What an entitled shard has to pass once it can be read."""
+        if shard.shard_id != shard_id:
+            raise PermissionError(f"Shard {shard_id} holds other content, {shard.shard_id}")
+        if not validate_scope(token, shard.scope):
+            raise PermissionError(f"Token not entitled to scope '{shard.scope}' (shard {shard_id})")
+        if trusted_keys is not None and self.vouched_by(shard, trusted_keys) is None:
+            raise PermissionError(f"Nobody trusted stands behind shard {shard_id}")
+
+    def hydrate_with_entitlement(
+        self, token: EntitlementToken, *, trusted_keys: Iterable[bytes] | None = None,
+    ) -> str:
         """Hydrate all shards an entitlement token grants access to.
 
         Validates token expiry, scope access, and read capability.
         Decrypts each entitled shard and renders as injectable context.
         Raises on expired token or missing capability.
+
+        Args:
+            token: what grants the access.
+            trusted_keys: Ed25519 public keys. If given, every shard has to have
+                one of them behind it (see :meth:`vouched_by`), or this raises
+                ``PermissionError`` and returns nothing. An empty list trusts
+                nobody. Pass it whenever an agent will act on what it reads,
+                such as a skill: a token says you may read something, not who
+                wrote it, and ``origin`` is only a name.
         """
+        trusted = None if trusted_keys is None else list(trusted_keys)
         if is_expired(token):
             raise PermissionError("Entitlement token has expired")
 
@@ -997,16 +1042,13 @@ class ShardStore:
                     )
                 key = get_shard_key(token, shard_id)
                 shard = decrypt_shard(encrypted, key)
+                self._check_entitled(token, shard_id, shard, trusted)
                 parts.append(shard.hydrate_context())
             else:
                 # Try plaintext shard (for backward compat / unencrypted stores)
                 shard = self.get(shard_id)
                 if shard is not None:
-                    if not validate_scope(token, shard.scope):
-                        raise PermissionError(
-                            f"Token not entitled to scope '{shard.scope}' "
-                            f"(shard {shard_id})"
-                        )
+                    self._check_entitled(token, shard_id, shard, trusted)
                     parts.append(shard.hydrate_context())
                 # Shard not found — skip silently (might be on DHT)
 

@@ -64,7 +64,12 @@ token = create_entitlement(
 # Validates expiry, scope, capability, then decrypts
 context = store.hydrate_with_entitlement(token)
 # Raises PermissionError if token expired, wrong scope, or missing capability
+
+# If you will act on what it says (a skill), also check who wrote it
+context = store.hydrate_with_entitlement(token, trusted_keys=[author_public_key])
 ```
+
+A token works for whoever holds it. Seal it to one agent before sending it: `seal_token()`, `open_token()` and `key_card()` in `spiritwriter/fabric/delivery.py`.
 
 ### Validate access
 

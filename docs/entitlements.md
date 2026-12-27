@@ -137,6 +137,16 @@ A fourth condition — **shard exists in store** — does *not* raise. Missing s
 
 See [shard-store.md](shard-store.md#entitlement-aware-hydration) for the calling-side details.
 
+### Checking who wrote it
+
+A token says you may read a shard, not who wrote it, and `origin` is only a name. When an agent will act on what it reads, such as a skill, say whose word counts:
+
+```python
+context = store.hydrate_with_entitlement(token, trusted_keys=[aaron_public_key])
+```
+
+Every shard then needs one of those Ed25519 keys behind it, or the call raises `PermissionError` and returns nothing. A key stands behind a shard it signed, or one it vouched for with a signed `store.attest()` that is in this store. If any trusted key says the shard is `denied` or `ended`, that wins, so an author can withdraw a skill. It only stops later reads, in stores that have the withdrawal. `hydrate_job()` takes `trusted_keys` too, and `store.vouched_by(shard, keys)` is the check on its own.
+
 ## Trace Events
 
 Every entitlement decision is worth recording. `TraceEmitter` has helpers for the three common events:
@@ -208,6 +218,29 @@ Two things to know:
 - **Re-validate after deserializing.** A serialized token is just text — anyone who held it could have edited it. The store's `hydrate_with_entitlement` re-validates on every call, but if your code uses fields directly (like reading `token.budget_usd` to size a `BudgetTracker`), assume the value could be tampered with and constrain elsewhere.
 
 For wire-format integrity beyond what `verify_chain` provides, sign the token with Ed25519 (see [encryption.md](encryption.md#ed25519-signing-for-result-integrity)) and verify the signature before trusting any field.
+
+## Sealing a Token to One Agent
+
+A token carries decryption keys in the clear, and `granted_to` is only a name, so it works for whoever holds it. Seal it before it travels over anything others can read:
+
+```python
+from spiritwriter.fabric import key_card, seal_token, open_token
+from spiritwriter.fabric.sealed import generate_owner_keypair   # pip install "spiritwriter[sealed]"
+
+# The agent, once: a key to open things with, and a signed card that names it
+box = generate_owner_keypair()
+card = key_card("builder", box.public_key, builder_signing_key)
+
+# The granter, who knows the builder's signing key
+sealed = seal_token(token, card, builder_public_key)
+
+# The agent
+token = open_token(sealed, box.private_key)
+```
+
+`seal_token` refuses a card that isn't signed by the key you name, so nobody can pass off their own opening key as the builder's. Sealing is anonymous: check `token.verify()` and `issuer_pubkey` if it matters who sent it. An agent that has opened a token can still pass on what it read.
+
+[`examples/07_deliver_a_skill`](../examples/07_deliver_a_skill/) runs the whole path.
 
 ## Threat Model
 

@@ -140,7 +140,8 @@ Content-addressed shard storage.
 - `unseal_and_get(shard_id, owner_private_key) -> MemoryShard` — Retrieve + unseal
 
 **Entitlement:**
-- `hydrate_with_entitlement(token) -> str` — Validate + decrypt + render
+- `hydrate_with_entitlement(token, *, trusted_keys=None) -> str` — Validate + decrypt + render. With `trusted_keys`, refuse any shard none of them stands behind
+- `vouched_by(shard, trusted_keys) -> bytes | None` — The first of these keys that signed the shard, or signed an attestation for it
 
 **Maintenance:**
 - `prune_expired() -> int` — Remove expired shards
