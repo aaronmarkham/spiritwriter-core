@@ -44,6 +44,8 @@ from spiritwriter.fabric.shard import (
     DecayClass,
     MemoryShard,
     ShardAtom,
+    _canonical_json,
+    _sha256,
 )
 from spiritwriter.fabric.store import ShardStore
 from spiritwriter.fabric.emitter import TraceEmitter
@@ -65,7 +67,11 @@ _one_at_a_time = threading.Lock()
 
 
 def traced(fn):
-    """Wrap an MCP tool handler with automatic trace events."""
+    """Wrap an MCP tool handler with automatic trace events.
+
+    The trace gets hashes of what went in and out, never the text: shards can
+    hold secrets, and the trace file is not encrypted.
+    """
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         with _one_at_a_time:
@@ -76,7 +82,7 @@ def traced(fn):
         if emitter:
             emitter.emit("mcp_call",
                 tool=tool_name,
-                params=_safe_params(kwargs),
+                args_sha256=_digest(kwargs),
             )
         try:
             result = fn(*args, **kwargs)
@@ -84,14 +90,14 @@ def traced(fn):
                 emitter.emit("mcp_result",
                     tool=tool_name,
                     status="ok",
-                    summary=_summarize(result),
+                    **_receipt(result),
                 )
             return result
         except Exception as e:
             if emitter:
                 emitter.emit("mcp_error",
                     tool=tool_name,
-                    error=str(e),
+                    error_type=type(e).__name__,
                 )
             if isinstance(e, (ValueError, KeyError, TypeError)):
                 # A mistake in the arguments. mcp 2.x hides every other
@@ -101,19 +107,16 @@ def traced(fn):
     return wrapper
 
 
-def _safe_params(kwargs: dict) -> dict:
-    """Redact long values for trace readability."""
-    out = {}
-    for k, v in kwargs.items():
-        s = str(v)
-        out[k] = s[:200] if len(s) > 200 else s
+def _digest(value) -> str:
+    return _sha256(_canonical_json(value))
+
+
+def _receipt(result) -> dict:
+    """What a result was, without what it said. Shard ids are hashes already."""
+    out = {"result_sha256": _digest(result), "result_chars": len(str(result))}
+    if isinstance(result, dict) and "shard_id" in result:
+        out["shard_id"] = result["shard_id"]
     return out
-
-
-def _summarize(result) -> str:
-    """Short summary of a result for trace."""
-    s = str(result)
-    return s[:300] if len(s) > 300 else s
 
 
 # === Shard Tools ===

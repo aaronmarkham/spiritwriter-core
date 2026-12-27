@@ -53,6 +53,7 @@ PERSON_SCHEMA = CanonicalSchema(
     name="person",
     ess_fields=["name", "relationship"],
     fuzzy_fields={"name": 0.85},
+    min_shared_fields=1,  # "Max" is the same Max, whether or not a session says who he is
     context_fields=["wing", "room", "role"],
     metadata_fields=["first_mention", "mention_count"],
 )

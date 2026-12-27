@@ -296,6 +296,11 @@ class EntitySenseSig:
         return hash(self.digest)
 
 
+def _shared_fields(a: EntitySenseSig, b: EntitySenseSig) -> int:
+    """How many defining fields both records fill in."""
+    return len({k for k, v in a.fields if v} & {k for k, v in b.fields if v})
+
+
 class ResolutionTier(str, Enum):
     """Confidence tier for entity resolution."""
     T1_EXACT = "t1_exact"        # ESS match — same entity, no question
@@ -366,6 +371,13 @@ class CanonicalSchema:
 
     # Optional: temporal proximity window for context matching
     temporal_window_days: int = 7            # records within N days are "same window"
+
+    # How many ess_fields two different records must both have before a fuzzy
+    # match merges them. With fewer in common it is flagged (T3): a record that
+    # only says "Bear" has nothing to tell the dog from the beer. Never more
+    # than there are ess_fields. Set 1 where a name alone is enough.
+    # Not in schema_hash, so existing databases still open.
+    min_shared_fields: int = 2
 
     def schema_hash(self) -> str:
         """Deterministic hash of schema config for mismatch detection."""
@@ -967,9 +979,12 @@ class CanonicalRegistry:
             if f not in self.schema.fuzzy_fields
         ]
 
-        best_score = 0.0
-        best_entity = None
-        best_field_matches: dict[str, bool] = {}
+        needed = min(self.schema.min_shared_fields, len(self.schema.ess_fields))
+
+        # (score, entity, field matches), apart for those with too little in common
+        # to merge, so that one of them can't stand in front of a real match.
+        nothing: tuple[float, Any, dict[str, bool]] = (0.0, None, {})
+        best = {True: nothing, False: nothing}
 
         for row in rows:
             stored_fields = json.loads(row["ess_fields"])
@@ -1025,17 +1040,12 @@ class CanonicalRegistry:
             # Combined score: fuzzy match quality + field overlap
             combined = (avg_score + overlap) / 2
 
-            if combined > best_score:
-                best_score = combined
-                best_entity = row
-                best_field_matches = field_matches
+            enough = _shared_fields(candidate_ess, stored_ess) >= needed
+            if combined > best[enough][0]:
+                best[enough] = (combined, row, field_matches)
 
-        if best_entity is None:
-            return None
-
-        all_fuzzy_pass = all(best_field_matches.values()) if best_field_matches else False
-
-        if all_fuzzy_pass and best_score >= 0.85:
+        best_score, best_entity, best_field_matches = best[True]
+        if best_entity is not None and all(best_field_matches.values()) and best_score >= 0.85:
             return ResolutionResult(
                 tier=ResolutionTier.T2_STRONG,
                 confidence=ResolutionTier.T2_STRONG.confidence,
@@ -1043,13 +1053,18 @@ class CanonicalRegistry:
                 field_matches=best_field_matches,
                 notes=f"Strong fuzzy match (score={best_score:.2f})",
             )
-        elif best_score >= 0.65:
+
+        sparse = best[False][0] > best_score
+        if sparse:
+            best_score, best_entity, best_field_matches = best[False]
+        if best_entity is not None and best_score >= 0.65:
             return ResolutionResult(
                 tier=ResolutionTier.T3_FUZZY,
                 confidence=ResolutionTier.T3_FUZZY.confidence,
                 canonical_id=best_entity["canonical_id"],
                 field_matches=best_field_matches,
-                notes=f"Fuzzy match (score={best_score:.2f})",
+                notes=f"Fuzzy match (score={best_score:.2f})"
+                      + (f", fewer than {needed} defining fields in common" if sparse else ""),
             )
 
         return None

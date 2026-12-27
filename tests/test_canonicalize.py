@@ -857,3 +857,56 @@ class TestNormalizationIntegration:
 
             assert cid1 == cid2
             assert registry.stats()["entities"] == 1
+
+
+class TestSparseRecords:
+    """A record that says little more than a name can't tell the dog from the beer."""
+
+    SCHEMA = CanonicalSchema(
+        name="thing", ess_fields=["name", "kind", "owner"], fuzzy_fields={"name": 0.85})
+    DOG = {"name": "Bear", "kind": "dog", "owner": "Aaron"}
+
+    def _after(self, tmp_path, schema, *stored):
+        registry = CanonicalRegistry(tmp_path / "t.db", schema)
+        ids = [registry.upsert(r, registry.resolve(r), "t", str(i)) for i, r in enumerate(stored)]
+        return registry, ids
+
+    def test_a_bare_name_is_flagged_not_merged(self, tmp_path):
+        registry, (dog,) = self._after(tmp_path, self.SCHEMA, self.DOG)
+        result = registry.resolve({"name": "Bear"})
+        assert result.tier == ResolutionTier.T3_FUZZY
+        assert "defining fields in common" in result.notes
+        assert registry.upsert({"name": "Bear"}, result, "t", "bare") != dog
+
+    def test_nor_does_a_full_record_merge_into_a_bare_name(self, tmp_path):
+        registry, _ = self._after(tmp_path, self.SCHEMA, {"name": "Bear"})
+        assert registry.resolve(self.DOG).tier == ResolutionTier.T3_FUZZY
+
+    @pytest.mark.parametrize("record", [
+        {"name": "Bear", "kind": "dog"}, {"name": "Bear", "owner": "Aaron"}])
+    def test_one_field_missing_still_merges(self, tmp_path, record):
+        registry, (dog,) = self._after(tmp_path, self.SCHEMA, self.DOG)
+        result = registry.resolve(record)
+        assert (result.tier, result.canonical_id) == (ResolutionTier.T2_STRONG, dog)
+
+    def test_a_bare_name_does_not_hide_the_real_match(self, tmp_path):
+        # The bare name is stored first and scores the same or higher.
+        registry, (_, dog) = self._after(tmp_path, self.SCHEMA, {"name": "Bear"}, self.DOG)
+        result = registry.resolve({"name": "Bear", "kind": "dog"})
+        assert (result.tier, result.canonical_id) == (ResolutionTier.T2_STRONG, dog)
+
+    def test_a_blank_field_is_not_a_shared_one(self, tmp_path):
+        registry, _ = self._after(tmp_path, self.SCHEMA, self.DOG)
+        assert registry.resolve({"name": "Bear", "kind": "", "owner": " "}).tier == ResolutionTier.T3_FUZZY
+
+    def test_a_schema_can_let_a_name_be_enough(self, tmp_path):
+        import dataclasses
+        loose = dataclasses.replace(self.SCHEMA, min_shared_fields=1)
+        registry, _ = self._after(tmp_path, loose, self.DOG)
+        assert registry.resolve({"name": "Bear"}).tier == ResolutionTier.T2_STRONG
+        assert loose.schema_hash() == self.SCHEMA.schema_hash()
+
+    def test_one_defining_field_is_all_a_one_field_schema_needs(self, tmp_path):
+        one = CanonicalSchema(name="p", ess_fields=["name"], fuzzy_fields={"name": 0.85})
+        registry, _ = self._after(tmp_path, one, {"name": "spiritwriter"})
+        assert registry.resolve({"name": "Spiritwriter "}).tier == ResolutionTier.T1_EXACT
