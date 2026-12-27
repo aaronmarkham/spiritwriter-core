@@ -4,7 +4,9 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
-## [Unreleased]
+## [0.12.6] — 2026-12-26
+
+**Named refs switch in one step** ([#110](https://github.com/aaronmarkham/spiritwriter-core/issues/110)). A process reading a ref while another moved it could find it empty.
 
 ### Fixed
 - `ShardStore.set_ref` emptied the ref before writing the new value, so another process could read `""` in between, and a crash there left it empty. It now switches in one step, like shards and the index ([#110](https://github.com/aaronmarkham/spiritwriter-core/issues/110)). Each call also syncs to disk, so it is slower.
