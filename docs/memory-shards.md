@@ -151,6 +151,8 @@ assert shard.shard_id == shard2.shard_id    # different created_at, same ID
 
 What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms and scope (and `origin` and `session`, when set) are the same shard regardless of when or how they were minted, and the first one stored keeps its metadata.
 
+There is one exception. A shard without an `origin` belongs to nobody, so storing it again raises its `decay_class` if the new one lives longer. Its age still counts from the first time, and a second writer's `tags`, `meta` and `parent_shard_id` are dropped. If who replaced what matters, give the shard an origin.
+
 This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today. Without an `origin`, a network of agents converges on a single object instead of a swarm of near-duplicates.
 
 Atom order counts, and so do `confidence` and `source_ref`, because they are all in the serialized atom. Put how sure you are, and where you have it from, on the attestation instead.
@@ -171,11 +173,14 @@ for record in store.attestations(ref):
 ```
 
 - Saying the same thing twice from one session records it once.
+- Saying something else from that session replaces it. Both records stay, and `parent_shard_id` of the new one points at the old one, so you can tell the latest word. Another session, or another key, is counted as another voice.
+- Attestations last as long as the shard they are about.
+- Only the shard's own scope is searched, because write access goes by scope. If the shard isn't in this store, pass its `ShardRef`, not just the ID.
 - `origin` is only a name. Pass `private_key` to sign, and check with `record.verify(public_key)`.
 - Attestations live in the scope `<scope>:attest:<shard_id>`, so they stay out of prompts built from the scope itself. A token for `project:*` covers them, and one for exactly `project:myproject` doesn't.
 - Nothing counts votes. That is what [Nautilus](https://github.com/aaronmarkham/nautilus) is for.
 - The shard has to be in the store in the clear, not only encrypted.
-- `parent_shard_id` is not used for this. It means that one shard replaces another.
+- Vouching for a shard does not set `parent_shard_id` to it. That field means that one record replaces another.
 
 A shard without an origin refuses `session`, `trace_ref`, a signature and `cap_id`. They say who made it, and only the first writer's would be kept.
 

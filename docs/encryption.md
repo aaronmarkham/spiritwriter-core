@@ -194,7 +194,7 @@ Note that `owner_pubkey` is stored alongside the sealed payload. That's delibera
 
 ### Per-Seal Uniqueness for Low-Entropy Plaintext
 
-`SealedShard.shard_id` is the content address of the *plaintext* shard — it's how content-addressing works throughout the system. That has a consequence the caller needs to be aware of: if the plaintext shard's content has low entropy (e.g., a short name in a known schema), an operator who can read the shard metadata can dictionary-attack the `shard_id` to confirm specific content. They reconstruct the canonical atoms+scope+origin for a candidate plaintext, hash it, and compare.
+`SealedShard.shard_id` is the content address of the *plaintext* shard — it's how content-addressing works throughout the system. That has a consequence the caller needs to be aware of: if the plaintext shard's content has low entropy (e.g., a short name in a known schema), an operator who can read the shard metadata can dictionary-attack the `shard_id` to confirm specific content. They reconstruct the canonical atoms+scope (plus origin and session, when set) for a candidate plaintext, hash it, and compare.
 
 For most uses this is fine — knowledge shards, traces, jobs are high-entropy enough that brute-forcing the content address isn't a realistic attack. But callers whose threat model includes "the operator must not be able to confirm whether plaintext X was sealed" (e.g. searching for a specific person by name) need to add high-entropy content into the shard itself.
 

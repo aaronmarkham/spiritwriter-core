@@ -39,7 +39,7 @@ Tool definitions (called "abilities") are `INSTRUCTION` atoms inside a
 `MemoryShard` (`shard.py:34-43`). Because shards are content-addressed:
 
 ```
-shard_id = SHA-256(canonical_json(atoms + scope + origin))
+shard_id = SHA-256(canonical_json(atoms + scope))    # plus origin and session when set
 ```
 
 A different definition **is** a different shard. There is no "updating" a shard

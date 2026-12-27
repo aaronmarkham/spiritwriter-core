@@ -325,6 +325,11 @@ class MemoryShard:
     session: str | None = None
 
     def __post_init__(self) -> None:
+        self._check()
+
+    def _check(self) -> None:
+        """Refuse what could be written but never loaded again. Run on writing
+        too, because fields can be set after construction."""
         if self.origin is None:
             # These say who made it. On content that anyone may arrive at, the
             # first writer's would stick and everyone else's would be lost.
@@ -382,6 +387,7 @@ class MemoryShard:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for storage/transport."""
+        self._check()
         d: dict[str, Any] = {
             "shard_id": self.shard_id,
             "atoms": [a.to_dict() for a in self.atoms],

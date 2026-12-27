@@ -118,7 +118,7 @@ Content-addressed shard storage.
 - `get_ref(name) -> str | None` — Resolve name to shard_id
 - `resolve_ref(name) -> MemoryShard | None` — Resolve name to shard
 - `attest(shard, origin, *, session=None, trace_ref=None, confidence=1.0, status=None, source_ref=None, private_key=None) -> ShardRef` — Record that someone vouches for a stored shard, or denies it
-- `attestations(shard) -> list[MemoryShard]` — Everyone on record about a shard
+- `attestations(shard) -> list[MemoryShard]` — Everyone on record about a shard. If the shard is not in this store, pass its `ShardRef`
 - `delete_ref(name) -> bool` — Remove named ref
 - `list_refs(prefix="") -> list[str]` — List ref names
 

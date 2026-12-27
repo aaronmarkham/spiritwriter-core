@@ -206,7 +206,7 @@ shard-directory/
 ## Key Properties
 
 - **Immutable**: Content changes produce a new shard with a new ID
-- **Content-addressed**: SHA-256 of (atoms + scope + origin, plus session if set). Same content = same ID. Dedup is free.
+- **Content-addressed**: SHA-256 of (atoms + scope), plus origin and session when set. Same content = same ID. Dedup is free.
 - **File-based**: No database required. Git-style object layout.
 - **Network-ready**: Optional IPFS resolver for L2 fallback. See `skills/network/SKILL.md`.
 - **Pull-based**: Agents get refs (pointers), not content. They pull what they need.

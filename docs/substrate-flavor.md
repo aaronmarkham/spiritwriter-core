@@ -239,8 +239,8 @@ Given a produced shard `s`, its cap chain `chain[0..n]` (root → leaf),
 and the substrate's trust roots `root_pubkeys`:
 
 ```
-1. Recompute s.shard_id from canonical_json({atoms, scope, origin})
-   (with session too, if s has one).
+1. Recompute s.shard_id from canonical_json({atoms, scope}),
+   plus origin and session if s has them.
    If it doesn't match s["shard_id"], reject.
 
 2. Verify the cap chain (root to leaf):
@@ -314,7 +314,7 @@ worker_thumbprint = c2b6bf688fb8be003dcf12ee147bfd0708d7931a786c0d42ba9f5381a722
 
 ### 6.1 An unsigned memory shard
 
-Canonical JSON of `{atoms, scope, origin}`:
+This one names an origin, so the canonical JSON covers `{atoms, scope, origin}`:
 
 ```
 {"atoms":[{"entity":"Fugaku","key":"location","kind":"fact","text":"The Fugaku supercomputer is in Kobe, Japan.","value":"Kobe, Japan"}],"origin":"agent:builder-2","scope":"sw:article:run-abc"}
