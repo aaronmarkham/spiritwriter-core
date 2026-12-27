@@ -90,7 +90,8 @@ from spiritwriter.agents.claude_code import (
     scrub,
     session_ref,
 )
-from spiritwriter.fabric.emitter import TraceEmitter, fcntl
+from spiritwriter.fabric._filelock import exclusive
+from spiritwriter.fabric.emitter import TraceEmitter
 
 SOURCE = "kiro"
 DEFAULT_TRACE_DIR = os.path.join("~", ".spiritwriter", "kiro", "traces")
@@ -102,6 +103,7 @@ DEBUG_ENV = "SPIRITWRITER_KIRO_DEBUG"
 DEFAULT_RAW_FILE = os.path.join("~", ".spiritwriter", "kiro", "raw-capture.jsonl")
 HOOK_FILE_NAME = "spiritwriter.json"
 HOOK_NAME_PREFIX = "spiritwriter-"
+WINDOWS = os.name == "nt"
 HOOK_COMMAND_GUARD = " >/dev/null 2>&1 || true"
 HOOK_TIMEOUT_SECONDS = 10     # Kiro-side timeout written into the hook file (Kiro's default is 60)
 WATCHDOG_SECONDS = 5          # self-imposed; shorter than the Kiro-side timeout
@@ -668,11 +670,10 @@ def _state_lock(trace_file: str):
     emitter's own trace-file lock."""
     fd = os.open(_pending_path(trace_file) + ".lock", os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        with exclusive(fd):
+            yield
     finally:
-        os.close(fd)  # closing releases the flock
+        os.close(fd)
 
 
 def _load_pending(path: str, now: float) -> dict[str, list[dict[str, Any]]]:
@@ -800,7 +801,7 @@ def capture_raw(
     env: Any = None,
     argv: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Append one redacted raw record to the capture file (JSONL, 0600, flock-guarded). Returns it.
+    """Append one redacted raw record to the capture file (JSONL, 0600, written under a lock). Returns it.
 
     Holds: the redacted stdin JSON (or, if it did not parse, a redacted text excerpt), the trigger
     name, whether a prompt arrived (the payload ``prompt`` field, else the legacy ``USER_PROMPT``
@@ -847,11 +848,10 @@ def capture_raw(
     line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        if fcntl is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        os.write(fd, line)
+        with exclusive(fd):
+            os.write(fd, line)
     finally:
-        os.close(fd)  # closing releases the flock
+        os.close(fd)
     return rec
 
 
@@ -1131,8 +1131,9 @@ def run_install(argv: list[str], out: Any = None) -> int:
         ns = ap.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code or 0) if exc.code != 0 else 0
-    if fcntl is None:
-        print("error: the Kiro recorder needs POSIX file locking (Linux or macOS); not installing hooks that could not record",
+    if WINDOWS:
+        print("error: install writes hooks for a POSIX shell (Linux or macOS), and Kiro on Windows has none. "
+              "The recorder itself works there: register `spiritwriter-kiro-hook --event TRIGGER` by hand.",
               file=sys.stderr)
         return 1
     if ns.global_ and ns.workspace:

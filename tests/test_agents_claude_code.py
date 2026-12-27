@@ -18,10 +18,9 @@ from pathlib import Path
 import pytest
 
 from spiritwriter.agents import claude_code as cc
-from spiritwriter.fabric.emitter import fcntl, verify_chain
+from spiritwriter.fabric.emitter import verify_chain
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code" / "parallel_subagents.jsonl"
-posix_only = pytest.mark.skipif(fcntl is None, reason="recorder uses concurrent mode (POSIX)")
 
 
 def _payloads():
@@ -119,9 +118,6 @@ class TestSummaries:
 
 
 # === Recording ===========================================================
-
-
-@posix_only
 class TestRecord:
     def test_fixture_records_one_valid_chain(self, tmp_path):
         events = _record_all(tmp_path)
@@ -157,8 +153,8 @@ class TestRecord:
     def test_file_permissions(self, tmp_path):
         d = tmp_path / "traces"
         cc.record({"hook_event_name": "Stop", "session_id": "s1"}, trace_dir=str(d))
-        assert stat.S_IMODE(os.stat(d / "s1.jsonl").st_mode) == 0o600
-        assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
+        assert os.name == "nt" or stat.S_IMODE(os.stat(d / "s1.jsonl").st_mode) == 0o600
+        assert os.name == "nt" or stat.S_IMODE(os.stat(d).st_mode) == 0o700
 
     def test_session_id_cannot_escape_trace_dir(self, tmp_path):
         for sid in ("../../etc/passwd", "..", "/abs/path", "a\\b"):
@@ -176,8 +172,6 @@ class TestMain:
         monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
         rc = cc.main(argv)
         return rc, capsys.readouterr()
-
-    @posix_only
     def test_records_and_is_silent(self, tmp_path, monkeypatch, capsys):
         rc, out = self._run(monkeypatch, capsys, json.dumps({"hook_event_name": "Stop", "session_id": "s"}), ["--dir", str(tmp_path)])
         assert rc == 0 and out.out == "" and out.err == ""
@@ -221,8 +215,6 @@ class TestArtifacts:
         _, f = cc.hook_to_event({"hook_event_name": "PreToolUse", "tool_name": "Write",
                                  "tool_input": {"file_path": "/x/y.py", "content": "SECRET_BODY\n"}})
         assert f["lines_added"] == 1 and "SECRET_BODY" not in json.dumps(f)
-
-    @posix_only
     def test_write_result_hashes_the_file(self, tmp_path):
         target = tmp_path / "out.txt"
         target.write_text("hello\n")
@@ -231,8 +223,6 @@ class TestArtifacts:
         evt = cc.record({**base, "hook_event_name": "PostToolUse", "tool_response": {}}, trace_dir=str(tmp_path / "tr"))
         import hashlib
         assert evt["artifact_sha256"] == hashlib.sha256(b"hello\n").hexdigest() and evt["artifact_bytes"] == 6
-
-    @posix_only
     def test_no_hash_for_failed_missing_or_huge(self, tmp_path, monkeypatch):
         big = tmp_path / "big.bin"
         big.write_bytes(b"x" * 100)

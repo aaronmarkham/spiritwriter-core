@@ -15,11 +15,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, NamedTuple
 
-try:
-    import fcntl
-except ImportError:  # Windows — concurrent mode is POSIX-only
-    fcntl = None  # type: ignore[assignment]
-
 from spiritwriter.fabric.shard import _canonical_json, _sha256, _now_iso
 
 
@@ -50,12 +45,12 @@ class TraceEmitter:
     All cap-context fields are optional. Emitters built without them
     produce events identical in shape to the pre-feature version.
 
-    **Concurrent mode (optional, POSIX).** By default the chain head
+    **Concurrent mode (optional).** By default the chain head
     lives in memory, so one emitter owns one file. Pass
     ``concurrent=True`` when several processes (or several emitter
     instances) append to the same ``out_path`` — e.g. one short-lived
     process per agent-hook event. Each ``emit()`` then takes an
-    exclusive ``flock`` on the file, reads the chain head from the
+    exclusive lock on the file, reads the chain head from the
     file's last line, appends, and fsyncs before releasing, so the
     file stays a single verifiable chain. It also means a new emitter
     pointed at an existing file continues that file's chain instead of
@@ -75,11 +70,6 @@ class TraceEmitter:
         role: str | None = None,
         concurrent: bool = False,
     ):
-        if concurrent and fcntl is None:
-            raise NotImplementedError(
-                "TraceEmitter(concurrent=True) needs POSIX fcntl.flock; "
-                "on Windows, give each writer its own out_path"
-            )
         self.run_id = run_id
         self.agent_id = agent_id
         self.out_path = out_path
@@ -113,16 +103,12 @@ class TraceEmitter:
             evt = self._seal(event_type, self.prev_hash, kwargs)
             self._write(evt)
         else:
-            with open(self.out_path, "a+b") as f:
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-                try:
-                    evt = self._seal(event_type, _last_event_hash(f), kwargs)
-                    f.seek(0, os.SEEK_END)
-                    f.write((json.dumps(evt, ensure_ascii=False) + "\n").encode("utf-8"))
-                    f.flush()
-                    os.fsync(f.fileno())
-                finally:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            with open(self.out_path, "a+b") as f, exclusive(f.fileno()):
+                evt = self._seal(event_type, _last_event_hash(f), kwargs)
+                f.seek(0, os.SEEK_END)
+                f.write((json.dumps(evt, ensure_ascii=False) + "\n").encode("utf-8"))
+                f.flush()
+                os.fsync(f.fileno())
         self.prev_hash = evt["hash"]
         return evt
 

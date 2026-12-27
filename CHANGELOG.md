@@ -17,8 +17,11 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `seal_token()` and `open_token()` send an entitlement token to one agent. A plain token works for whoever holds it.
 - `key_card()` and `opening_key()` tie the key an agent opens things with to the key it signs with, so a token isn't sealed to an impostor. A card can be withdrawn.
 - `examples/07_deliver_a_skill` publishes a skill for one agent, and shows another agent, a forged skill and a withdrawn one being refused.
+- `TraceEmitter(concurrent=True)` works on Windows, and so do the Claude Code and Kiro recorders, which need it. `spiritwriter-kiro-hook install` still needs a POSIX shell.
 
 ### Changed
+- Every pull request is tested on Windows too.
+- The MCP server carries its trace on after a restart on Windows as well, instead of starting a new file.
 - Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
 - `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good.
 - Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says. `hydrate_job()` now also checks the token's scopes, which it never did. A bad copy fetched from the network no longer blocks a good one.

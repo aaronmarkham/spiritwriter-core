@@ -14,7 +14,7 @@ Record every Claude Code session as a hash-chained trace: the main agent, each s
 pip install -e /path/to/spiritwriter-core   # provides the spiritwriter-claude-hook command
 ```
 
-Needs POSIX (Linux, macOS). The recorder writes with `TraceEmitter(concurrent=True)`, which uses `flock`.
+Works on Linux, macOS and Windows.
 
 ## Hook Setup
 

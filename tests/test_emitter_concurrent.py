@@ -24,13 +24,11 @@ from spiritwriter.fabric.emitter import (
     ChainVerifier,
     TraceChainError,
     TraceEmitter,
-    fcntl,
     follow_events,
     read_events_since,
     verify_chain,
 )
 
-posix_only = pytest.mark.skipif(fcntl is None, reason="concurrent mode needs POSIX fcntl")
 
 
 def _load(path):
@@ -44,9 +42,6 @@ def _worker(path: str, agent_id: str, n: int) -> None:
 
 
 # === Concurrent writers =================================================
-
-
-@posix_only
 class TestConcurrentEmit:
     def test_many_processes_one_valid_chain(self, tmp_path):
         path = str(tmp_path / "trace.jsonl")
@@ -118,12 +113,25 @@ class TestConcurrentEmit:
         assert verify_chain(_load(path))
 
 
-def test_concurrent_unavailable_without_fcntl(tmp_path, monkeypatch):
-    import spiritwriter.fabric.emitter as em
+def test_reading_while_someone_holds_the_lock(tmp_path):
+    """A viewer that tails the trace must not be kept out, on Windows either."""
+    from spiritwriter.fabric._filelock import exclusive
 
-    monkeypatch.setattr(em, "fcntl", None)
-    with pytest.raises(NotImplementedError):
-        em.TraceEmitter("r", "a", str(tmp_path / "t.jsonl"), concurrent=True)
+    path = tmp_path / "t.jsonl"
+    TraceEmitter("r", "a", str(path), concurrent=True).emit("x")
+    with open(path, "a+b") as f, exclusive(f.fileno()):
+        assert len(_load(path)) == 1
+
+
+def test_the_lock_leaves_the_file_position_alone(tmp_path):
+    from spiritwriter.fabric._filelock import exclusive
+
+    with open(tmp_path / "f", "w+b", buffering=0) as f:
+        f.write(b"hello")
+        f.seek(2)
+        with exclusive(f.fileno()):
+            assert f.tell() == 2
+        assert f.tell() == 2 and f.read() == b"llo"
 
 
 # === Following ==========================================================
