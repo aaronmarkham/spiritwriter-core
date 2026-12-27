@@ -4,6 +4,13 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [Unreleased]
+
+### Fixed
+- `ShardStore.set_ref` emptied the ref before writing the new value, so another process could read `""` in between, and a crash there left it empty. It now switches in one step, like shards and the index ([#110](https://github.com/aaronmarkham/spiritwriter-core/issues/110)). Each call also syncs to disk, so it is slower.
+- `get_ref` and `delete_ref` raised `FileNotFoundError` if another process deleted the ref at the same moment.
+- On Windows, replacing a file that a reader has open is retried for about a second instead of failing at once.
+
 ## [0.12.5] — 2026-12-26
 
 **Hydration keeps what qualifies a fact, and shards keep their session** ([#108](https://github.com/aaronmarkham/spiritwriter-core/issues/108)). Shards that set none of the new fields keep their `shard_id` and `content_hash`.

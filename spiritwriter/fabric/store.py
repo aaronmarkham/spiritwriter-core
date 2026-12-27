@@ -49,6 +49,11 @@ _STALE_TMP_SECS = 3600
 # Seconds to wait for the index lock on Windows before giving up.
 _WIN_LOCK_TIMEOUT = 30.0
 
+# Windows refuses to replace a file while a reader has it open, so try again
+# for a while. Elsewhere a refusal is final.
+_REPLACE_RETRIES = 100 if os.name == "nt" else 0
+_REPLACE_WAIT = 0.01
+
 
 class _LockState:
     """Per-lock-file reentrancy state, shared by every store on that file."""
@@ -94,7 +99,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
     itself (reading the umask directly means ``os.umask`` set-and-restore,
     which is not thread-safe). An existing file's mode is preserved.
     """
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    # Cut short, so a name that only just fits doesn't stop fitting.
+    tmp = path.with_name(f"{path.name[:40]}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         mode = os.stat(path).st_mode & 0o7777
     except OSError:
@@ -107,7 +113,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -115,6 +121,16 @@ def _atomic_write_text(path: Path, text: str) -> None:
             pass
         raise
     _fsync_dir(path.parent)
+
+
+def _replace(tmp: Path, path: Path) -> None:
+    for _ in range(_REPLACE_RETRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            time.sleep(_REPLACE_WAIT)
+    os.replace(tmp, path)
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -389,6 +405,7 @@ class ShardStore:
             for prefix_dir in self.shards_dir.iterdir():
                 if prefix_dir.is_dir():
                     _sweep_stale_tmp(prefix_dir, "*.tmp")
+            _sweep_stale_tmp(self.refs_dir, "*.tmp")
         if added or removed:
             logger.warning(
                 "Reindexed %s: added %d, removed %d",
@@ -600,16 +617,17 @@ class ShardStore:
         """Set a named reference pointing to a shard.
 
         Use for "latest project context" pointers that update
-        as new shards supersede old ones.
+        as new shards supersede old ones. The switch is atomic: a reader gets
+        the old shard_id or the new one, never an empty ref.
         """
-        self._ref_path(name).write_text(shard_id, encoding="utf-8")
+        _atomic_write_text(self._ref_path(name), shard_id)
 
     def get_ref(self, name: str) -> str | None:
         """Resolve a named reference to a shard_id."""
-        ref_path = self._ref_path(name)
-        if ref_path.exists():
-            return ref_path.read_text(encoding="utf-8").strip()
-        return None
+        try:
+            return self._ref_path(name).read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            return None
 
     def resolve_ref(self, name: str) -> MemoryShard | None:
         """Resolve a named ref to its full shard.
@@ -626,11 +644,11 @@ class ShardStore:
 
     def delete_ref(self, name: str) -> bool:
         """Remove a named ref. Returns True if it existed."""
-        ref_path = self._ref_path(name)
-        if ref_path.exists():
-            ref_path.unlink()
+        try:
+            self._ref_path(name).unlink()
             return True
-        return False
+        except FileNotFoundError:
+            return False
 
     def list_refs(self, prefix: str = "") -> list[str]:
         """List all named refs, optionally filtered by prefix.
