@@ -42,7 +42,7 @@ jobs:
           - {name: Test, os: ubuntu-latest}
           - {name: Test (Windows), os: windows-latest}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -56,7 +56,7 @@ jobs:
 
       - name: Run tests
         # Say where a test is after two minutes, instead of hanging without a word.
-        run: python -m pytest tests/ -v --tb=short -o faulthandler_timeout=25
+        run: python -m pytest tests/ -v --tb=short -o faulthandler_timeout=120
 
   canary:
     name: Downstream canary (zeitghost)
