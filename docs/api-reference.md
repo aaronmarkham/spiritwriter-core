@@ -14,7 +14,7 @@ Content-addressed bundle of knowledge atoms.
 |-------|------|---------|-------------|
 | `atoms` | `list[ShardAtom]` | required | Knowledge atoms |
 | `scope` | `str` | required | Entitlement boundary |
-| `origin` | `str` | required | Creating agent ID |
+| `origin` | `str \| None` | `None` | Agent that said it; part of `shard_id` when set. Leave out for content only |
 | `decay_class` | `DecayClass` | `STABLE` | TTL classification |
 | `created_at` | `str` | now (UTC ISO) | Creation timestamp |
 | `trace_ref` | `str \| None` | `None` | Link to trace chain |
@@ -117,6 +117,8 @@ Content-addressed shard storage.
 - `set_ref(name, shard_id)` — Create/update named ref
 - `get_ref(name) -> str | None` — Resolve name to shard_id
 - `resolve_ref(name) -> MemoryShard | None` — Resolve name to shard
+- `attest(shard, origin, *, session=None, trace_ref=None, confidence=1.0, status=None, source_ref=None, private_key=None) -> ShardRef` — Record that someone vouches for a stored shard, or denies it
+- `attestations(shard) -> list[MemoryShard]` — Everyone on record about a shard
 - `delete_ref(name) -> bool` — Remove named ref
 - `list_refs(prefix="") -> list[str]` — List ref names
 

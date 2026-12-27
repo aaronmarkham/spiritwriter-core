@@ -26,7 +26,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, TypeVar
 
-from spiritwriter.fabric.shard import MemoryShard, ShardRef, DecayClass
+from spiritwriter.fabric.emitter import parse_trace_ref
+from spiritwriter.fabric.shard import (
+    AtomKind, AtomStatus, DecayClass, MemoryShard, ShardAtom, ShardRef,
+    pubkey_thumbprint, public_key_of,
+)
 from spiritwriter.fabric.crypto import EncryptedShard, encrypt_shard, decrypt_shard, DecryptionError
 from spiritwriter.fabric.entitlement import (
     EntitlementToken, validate_capability, validate_scope,
@@ -43,6 +47,9 @@ except ImportError:  # pragma: no cover - Windows
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+
+# Between a scope and the shard that the attestations in it are about.
+_ATTEST = ":attest:"
 
 # Temp files left by a killed writer are only swept once this old, so a live
 # writer's in-flight temp file is never removed.
@@ -585,6 +592,77 @@ class ShardStore:
         return [
             shard for shard in self.iter_all()
             if any(atom.entity == entity_key for atom in shard.atoms)
+        ]
+
+    # === Attestations ===
+
+    def attest(
+        self,
+        shard: str | ShardRef,
+        origin: str,
+        *,
+        session: str | None = None,
+        trace_ref: str | None = None,
+        confidence: float = 1.0,
+        status: AtomStatus | str | None = None,
+        source_ref: str | None = None,
+        private_key: bytes | None = None,
+    ) -> ShardRef:
+        """Put on record that ``origin`` says a stored shard holds.
+
+        The record is a shard of its own that points at the other one, so any
+        number of agents can vouch for the same content without changing its
+        address. Saying the same thing twice from one session records it once.
+
+        Args:
+            shard: what is being vouched for. It has to be in this store.
+            origin: who says so.
+            session: the ``run_id`` it was learned in. Taken from ``trace_ref``
+                if left out.
+            trace_ref: ``chain:<run_id>#<event hash>`` of the exact event.
+            confidence: how sure they are.
+            status: ``denied`` or ``ended`` to say it does not hold, or no longer.
+            source_ref: where they have it from.
+            private_key: Ed25519 seed to sign the record with.
+        """
+        shard_id = shard if isinstance(shard, str) else shard.shard_id
+        target = self.get(shard_id)
+        if target is None:
+            raise KeyError(f"Shard {shard_id} not found")
+        if trace_ref is not None and session is None:
+            session = parse_trace_ref(trace_ref).run_id
+        text = f"{origin} says shard {shard_id} holds"
+        if private_key is not None:
+            # In the text, so that it is in the address: signing something that
+            # was said before must not be taken for a repeat and dropped.
+            text += f", signed by {pubkey_thumbprint(public_key_of(private_key))}"
+        record = MemoryShard(
+            atoms=[ShardAtom(
+                text=text, kind=AtomKind.FACT, entity=shard_id, key="holds", value="yes",
+                confidence=confidence, status=status, source_ref=source_ref,
+            )],
+            scope=f"{target.scope}{_ATTEST}{shard_id}",
+            origin=origin,
+            session=session,
+            trace_ref=trace_ref,
+            decay_class=target.decay_class,
+        )
+        if private_key is not None:
+            record.sign(private_key)
+        return self.put(record)
+
+    def attestations(self, shard: str | ShardRef) -> list[MemoryShard]:
+        """Everyone on record in this store about a shard, for it or against it.
+
+        Whether to believe them is up to you. ``origin`` is only a name unless
+        the record is signed, so check with :meth:`MemoryShard.verify`.
+        """
+        shard_id = shard if isinstance(shard, str) else shard.shard_id
+        return [
+            record
+            for scope in self.list_scopes() if scope.endswith(f"{_ATTEST}{shard_id}")
+            for record in self.by_scope(scope)
+            if record.origin is not None and any(a.entity == shard_id and a.key == "holds" for a in record.atoms)
         ]
 
     def list_scopes(self) -> list[str]:

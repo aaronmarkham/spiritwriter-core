@@ -30,7 +30,7 @@ class EncryptedShard:
     nonce: bytes
     atom_count: int
     created_at: str
-    origin_agent: str
+    origin_agent: str | None
     content_hash: str
 
     def to_dict(self) -> dict:

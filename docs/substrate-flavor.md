@@ -40,7 +40,7 @@ identify a signer compactly without embedding the full key.
 ## 2. Memory shards
 
 A memory shard is a content-addressed bundle of knowledge atoms. The
-schema below shows every field; only the first three are required.
+schema below shows every field; only the first two are required.
 Optional fields are omitted from serialized output when at their default.
 
 ```json5
@@ -48,7 +48,9 @@ Optional fields are omitted from serialized output when at their default.
   // Required
   "atoms":          [Atom, ...],
   "scope":          "sw:article:run-abc",        // colon-namespaced
-  "origin":         "agent:builder-2",           // creator id
+
+  // Who said it. Leave the key out for content only (see 2.1)
+  "origin":         "agent:builder-2",
 
   // Required-but-defaulted
   "decay_class":    "permanent" | "stable" | "active" | "session" | "checkpoint",
@@ -94,19 +96,24 @@ Optional fields are omitted from serialized output when at their default.
 
 ### 2.1 Computing `shard_id`
 
-`shard_id` is the SHA-256 hex of the canonical JSON of `{atoms, scope,
-origin}`, plus `session` when set — *only* those fields. Everything else (timestamps,
-decay class, signatures, cap references) is envelope metadata, not
-content. Two shards with the same atoms/scope/origin (and `session`, when
-set) collide intentionally — they're the same fact stated by the same
-agent.
+`shard_id` is the SHA-256 hex of the canonical JSON of `{atoms, scope}`,
+plus `origin` and `session` when set — *only* those fields. Everything else
+(timestamps, decay class, signatures, cap references) is envelope metadata,
+not content. Without `origin`, two shards with the same atoms and scope
+collide intentionally: they're the same content, whoever stored it. With it,
+they collide when the same agent stated the same fact (in the same
+`session`, when set).
+
+A shard without `origin` MUST NOT carry `session`, `trace_ref`,
+`created_by`, `signature` or `cap_id`. Readers before 0.12.8 require
+`origin` and refuse such a shard.
 
 ```
 shard_id = sha256_hex(canonical_json({
   "atoms":  [...],
   "scope":  "...",
-  "origin": "...",
-  "session": "..."      // key left out entirely when unset
+  "origin": "...",      // key left out entirely when unset
+  "session": "..."      // likewise
 }))
 ```
 
