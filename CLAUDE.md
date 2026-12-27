@@ -6,7 +6,7 @@ Shared Python library for knowledge management, secrets, LLM abstraction, and **
 
 ```bash
 pip install -e .                        # library only
-pip install -e ".[dev,sealed,network,pdf]"  # what CI installs — use this to run the tests
+pip install -e ".[dev,sealed,network,pdf,mcp]"  # what CI installs — use this to run the tests
 ```
 
 The `dev` extra carries `pytest-asyncio`. Without it the async tests in
@@ -60,7 +60,7 @@ spiritwriter/
 ## Tests
 
 ```bash
-pip install -e ".[dev,sealed,network,pdf]"
+pip install -e ".[dev,sealed,network,pdf,mcp]"
 python -m pytest tests/ -v
 ```
 

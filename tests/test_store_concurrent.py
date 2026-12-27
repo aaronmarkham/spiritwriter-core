@@ -11,6 +11,7 @@ torn into valid JSON followed by leftover bytes.
 
 from __future__ import annotations
 
+import errno
 import json
 import multiprocessing as mp
 import os
@@ -454,3 +455,20 @@ def test_a_shard_deleted_while_being_read_falls_through_to_the_network(tmp_path,
         assert store.get_sealed("b" * 64) is None
         monkeypatch.setattr(store, "put", lambda s: None)
         assert store.get(shard.shard_id) == shard
+
+
+def test_a_name_that_windows_refuses_is_simply_absent(tmp_path, monkeypatch):
+    def refuse(self, *a, **kw):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(type(tmp_path), "read_text", refuse)
+    assert store_mod._read_if_there(tmp_path / "job:x") is None
+
+
+def test_other_read_errors_are_not_hidden(tmp_path, monkeypatch):
+    def fail(self, *a, **kw):
+        raise OSError(errno.EIO, "disk trouble")
+
+    monkeypatch.setattr(type(tmp_path), "read_text", fail)
+    with pytest.raises(OSError):
+        store_mod._read_if_there(tmp_path / "x")

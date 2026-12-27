@@ -142,6 +142,11 @@ def _read_if_there(path: Path) -> str | None:
         return _unless_in_use(lambda: path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        # Windows says EINVAL to a name it could never hold, such as "job:x".
+        if exc.errno == errno.EINVAL:
+            return None
+        raise
 
 
 def _fsync_dir(directory: Path) -> None:

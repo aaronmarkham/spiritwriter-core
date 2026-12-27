@@ -28,7 +28,7 @@ pip install "spiritwriter[network]"     # + IPFS backend
 pip install "spiritwriter[s3]"          # + S3 backend
 ```
 
-Python 3.9+, or 3.10+ for the MCP server. To work on it: `pip install -e ".[dev,sealed,network,pdf]"`.
+Python 3.9+, or 3.10+ for the MCP server. To work on it: `pip install -e ".[dev,sealed,network,pdf,mcp]"`.
 
 ## Is this the same thing?
 
@@ -94,6 +94,7 @@ An agent's own summary of its work isn't evidence. A trace is: each event carrie
 ```python
 from spiritwriter.fabric import TraceEmitter, read_events_since, verify_chain
 
+# one file per run
 trace = TraceEmitter(run_id="run-001", agent_id="builder", out_path="run-001.jsonl")
 trace.emit("task_started", task="migrate the schema")
 trace.emit("task_completed", result="success")
@@ -198,11 +199,11 @@ It is **not** an agent framework, a vector database, or a consensus protocol. It
 **From Python,** as above. **From an agent,** by reading a skill: each capability has one in [`skills/`](skills/). **Over MCP,** for any client that speaks it:
 
 ```bash
-pip install spiritwriter "mcp<2"
+pip install "spiritwriter[mcp]"          # Python 3.10+
 python -m spiritwriter_mcp.server --store ./shards --trace ./mcp-trace.jsonl
 ```
 
-The server has ten tools for shards, refs, checkpoints and results. With `--trace` it records every call. Use a new trace file each time you start it, because a second run in the same file won't pass `verify_chain`. It doesn't run on version 2 of the `mcp` package yet.
+The server has ten tools for shards, refs, checkpoints and results. With `--trace` it records every call.
 
 ## Built on it
 
