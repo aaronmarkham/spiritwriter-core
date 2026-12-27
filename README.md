@@ -81,7 +81,7 @@ with CanonicalRegistry("people.db", schema) as registry:      # one SQLite file 
 
 Three things to know:
 
-- **Sparse records merge too easily.** A field that is missing doesn't count against a match, so a record that only says "Bear" merges into the dog, and two that only say "Smith" merge with each other. Hold back records that lack their defining fields.
+- **Sparse records wait for review.** A record that only says "Bear" is flagged, not merged into the dog. But two records that both say only "Smith" are identical, so they count as one.
 - **It only evens out case and spacing,** so [normalize before you resolve](docs/entity-resolution.md#normalize-before-you-resolve).
 - **`entity_id` is local** to your registry file. What two registries share without talking is the signature, not the ID.
 

@@ -86,3 +86,26 @@ def test_bad_arguments_are_explained(tmp_path, arguments, reason):
     result = _talk(tmp_path, conversation)
     assert reason in result.content[0].text
     assert getattr(result, "is_error", None) or getattr(result, "isError", None)
+
+
+def test_the_trace_never_holds_what_the_shards_say(tmp_path):
+    secret = "hunter2-do-not-log"
+
+    async def conversation(session):
+        put = _answer(await session.call_tool("put_shard", {
+            "atoms_json": json.dumps([{"text": secret}]), "scope": "p"}))
+        await session.call_tool("get_shard", {"ref": put["shard_id"]})
+        await session.call_tool("write_result", {"pipeline": "x", "outputs_json": json.dumps({"k": secret})})
+        await session.call_tool("get_shard", {"ref": secret})
+        await session.call_tool("set_ref", {"name": "oops", "shard_id": secret})
+        # The error message repeats the argument, for the caller only.
+        bad = await session.call_tool("put_shard", {"atoms_json": "[]", "scope": "p", "decay_class": secret})
+        assert secret in bad.content[0].text
+        return put["shard_id"]
+
+    shard_id = _talk(tmp_path, conversation)
+    assert secret not in (tmp_path / "trace.jsonl").read_text()
+    events, _ = read_events_since(tmp_path / "trace.jsonl")
+    assert verify_chain(events)
+    assert shard_id in [e.get("shard_id") for e in events]
+    assert [e["error_type"] for e in events if e["type"] == "mcp_error"] == ["ValueError"]
