@@ -1054,7 +1054,7 @@ class CanonicalRegistry:
                 notes=f"Strong fuzzy match (score={best_score:.2f})",
             )
 
-        sparse = best[False][0] > best_score
+        sparse = best_score < 0.65 and best[False][0] > best_score
         if sparse:
             best_score, best_entity, best_field_matches = best[False]
         if best_entity is not None and best_score >= 0.65:

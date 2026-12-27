@@ -895,6 +895,11 @@ class TestSparseRecords:
         result = registry.resolve({"name": "Bear", "kind": "dog"})
         assert (result.tier, result.canonical_id) == (ResolutionTier.T2_STRONG, dog)
 
+    def test_review_points_at_the_fuller_record(self, tmp_path):
+        registry, (_, dog) = self._after(tmp_path, self.SCHEMA, {"name": "Bear"}, self.DOG)
+        result = registry.resolve({"name": "Bear", "kind": "dog", "owner": ""})
+        assert (result.tier, result.canonical_id) == (ResolutionTier.T3_FUZZY, dog)
+
     def test_a_blank_field_is_not_a_shared_one(self, tmp_path):
         registry, _ = self._after(tmp_path, self.SCHEMA, self.DOG)
         assert registry.resolve({"name": "Bear", "kind": "", "owner": " "}).tier == ResolutionTier.T3_FUZZY

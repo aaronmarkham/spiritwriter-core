@@ -18,6 +18,7 @@ import argparse
 import functools
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -70,7 +71,8 @@ def traced(fn):
     """Wrap an MCP tool handler with automatic trace events.
 
     The trace gets hashes of what went in and out, never the text: shards can
-    hold secrets, and the trace file is not encrypted.
+    hold secrets, and the trace file is not encrypted. A hash still lets someone
+    with the file check a guess, so guard it if the values are easy to guess.
     """
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
@@ -114,8 +116,10 @@ def _digest(value) -> str:
 def _receipt(result) -> dict:
     """What a result was, without what it said. Shard ids are hashes already."""
     out = {"result_sha256": _digest(result), "result_chars": len(str(result))}
-    if isinstance(result, dict) and "shard_id" in result:
-        out["shard_id"] = result["shard_id"]
+    shard_id = result.get("shard_id") if isinstance(result, dict) else None
+    # set_ref returns whatever it was given, so only copy a real id.
+    if isinstance(shard_id, str) and re.fullmatch("[0-9a-f]{64}", shard_id):
+        out["shard_id"] = shard_id
     return out
 
 

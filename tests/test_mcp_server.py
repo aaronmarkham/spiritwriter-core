@@ -97,6 +97,7 @@ def test_the_trace_never_holds_what_the_shards_say(tmp_path):
         await session.call_tool("get_shard", {"ref": put["shard_id"]})
         await session.call_tool("write_result", {"pipeline": "x", "outputs_json": json.dumps({"k": secret})})
         await session.call_tool("get_shard", {"ref": secret})
+        await session.call_tool("set_ref", {"name": "oops", "shard_id": secret})
         # The error message repeats the argument, for the caller only.
         bad = await session.call_tool("put_shard", {"atoms_json": "[]", "scope": "p", "decay_class": secret})
         assert secret in bad.content[0].text

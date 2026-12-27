@@ -8,14 +8,14 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 
 **The MCP server runs on version 2 of the `mcp` package.** It had failed to start on new installs since that came out in July 2026.
 
-**Security: the MCP server's trace held the text of shards.** It wrote the first 200 characters of each argument and 300 of each result to the `--trace` file, unencrypted, so a secret kept in a shard ended up there. It now writes hashes. Trace files made by earlier versions still hold that text: delete them, or guard them like the store.
+**Security: the MCP server's trace held the text of shards.** It wrote the first 200 characters of each argument and 300 of each result to the `--trace` file, unencrypted, so a secret kept in a shard ended up there. It now writes hashes. A hash still lets someone with the file check a guess, so guard it if the values are easy to guess. Trace files made by earlier versions still hold that text: delete them, or guard them like the store.
 
 ### Added
 - An `mcp` extra: `pip install "spiritwriter[mcp]"`. Versions 1 and 2 both work. Without the package, the error says what to install.
 - `CanonicalSchema.min_shared_fields`: how many defining fields two records need in common before a fuzzy match merges them. 2 by default.
 
 ### Changed
-- **A record with only a name no longer merges on a fuzzy match.** "Bear" alone used to merge into Bear the dog, or the beer, whichever scored first. It is now flagged for review (T3). Schemas with a single defining field work as before, as does the MemPalace bridge, where a name alone is meant to be enough.
+- **A record with only a name no longer merges on a fuzzy match.** "Bear" alone used to merge into Bear the dog, or the beer, whichever scored first. It is now flagged for review (T3). Schemas with a single defining field work as before.
 - The MCP trace's `params`, `summary` and `error` fields are replaced by `args_sha256`, `result_sha256`, `result_chars`, `shard_id` and `error_type`.
 
 ### Fixed
