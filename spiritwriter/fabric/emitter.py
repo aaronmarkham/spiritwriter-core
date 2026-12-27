@@ -15,9 +15,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, NamedTuple
 
-from spiritwriter.fabric.shard import _canonical_json, _sha256, _now_iso
-
 from spiritwriter.fabric._filelock import exclusive
+from spiritwriter.fabric.shard import _canonical_json, _sha256, _now_iso
 
 
 class TraceChainError(ValueError):
