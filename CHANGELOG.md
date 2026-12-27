@@ -13,6 +13,9 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 
 ### Fixed
 - Version 2 runs tool calls in threads, which would have broken the hash chain of the server's trace. Calls now run one at a time.
+- Restarting the server with the same `--trace` file began a second chain in it, so the file failed `verify_chain`. The chain now carries on. On Windows each run gets its own file.
+- A tool call with bad arguments says what was wrong. Version 2 hides that by default.
+- Looking up a shard by a name Windows can't hold, such as `job:x`, returns `None` there again.
 
 ## [0.12.6] — 2026-12-26
 

@@ -61,3 +61,28 @@ def test_calls_made_at_once_leave_one_unbroken_trace(tmp_path):
     events, _ = read_events_since(tmp_path / "trace.jsonl")
     assert verify_chain(events)
     assert sum(e["type"] == "mcp_result" for e in events) == 40
+
+
+def test_a_restart_carries_the_trace_on(tmp_path):
+    async def conversation(session):
+        await session.call_tool("list_scopes", {})
+
+    _talk(tmp_path, conversation)
+    _talk(tmp_path, conversation)
+    traces = list(tmp_path.glob("trace*.jsonl"))
+    assert all(verify_chain(read_events_since(t)[0]) for t in traces)
+    assert sum(e["type"] == "mcp_result" for t in traces for e in read_events_since(t)[0]) == 2
+
+
+@pytest.mark.parametrize("arguments, reason", [
+    ({"atoms_json": "[{}]", "scope": "p"}, "text"),
+    ({"atoms_json": "nonsense", "scope": "p"}, "Expecting value"),
+    ({"atoms_json": "[]", "scope": "p", "decay_class": "forever"}, "forever"),
+])
+def test_bad_arguments_are_explained(tmp_path, arguments, reason):
+    async def conversation(session):
+        return await session.call_tool("put_shard", arguments)
+
+    result = _talk(tmp_path, conversation)
+    assert reason in result.content[0].text
+    assert getattr(result, "is_error", None) or getattr(result, "isError", None)

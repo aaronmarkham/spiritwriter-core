@@ -8,13 +8,8 @@ Usage (stdio, for CC integration):
     pip install "spiritwriter[mcp]"
     python3 -m spiritwriter_mcp.server --store /path/to/shards
 
-Register in ~/.claude/settings.json:
-    "mcpServers": {
-        "spiritwriter": {
-            "command": "python3",
-            "args": ["-m", "spiritwriter_mcp.server", "--store", "/path/to/shards"]
-        }
-    }
+Register with Claude Code:
+    claude mcp add spiritwriter -- python3 -m spiritwriter_mcp.server --store /path/to/shards
 """
 
 from __future__ import annotations
@@ -29,11 +24,20 @@ from pathlib import Path
 
 try:
     from mcp.server.mcpserver import MCPServer          # mcp 2.x
+    from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:
     try:
         from mcp.server.fastmcp import FastMCP as MCPServer  # mcp 1.x, same thing by its old name
+        from mcp.server.fastmcp.exceptions import ToolError
     except ImportError as exc:
-        raise ImportError('The MCP server needs the mcp package: pip install "spiritwriter[mcp]"') from exc
+        raise ModuleNotFoundError(
+            'The MCP server needs the mcp package, on Python 3.10 or newer: pip install "spiritwriter[mcp]"'
+        ) from exc
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 from spiritwriter.fabric.shard import (
     AtomKind,
@@ -89,6 +93,10 @@ def traced(fn):
                     tool=tool_name,
                     error=str(e),
                 )
+            if isinstance(e, (ValueError, KeyError, TypeError)):
+                # A mistake in the arguments. mcp 2.x hides every other
+                # message, and the caller needs this one to correct itself.
+                raise ToolError(f"{type(e).__name__}: {e}") from e
             raise
     return wrapper
 
@@ -412,14 +420,20 @@ def main():
 
     if args.trace:
         import uuid
+        run_id = str(uuid.uuid4())[:8]
+        trace = Path(args.trace)
+        if fcntl is None and trace.exists():
+            # Carrying on a chain needs flock. Without it, each run gets its own file.
+            trace = trace.with_name(f"{trace.stem}-{run_id}{trace.suffix}")
         emitter = TraceEmitter(
-            run_id=str(uuid.uuid4())[:8],
+            run_id=run_id,
             agent_id="mcp-server",
-            out_path=args.trace,
+            out_path=str(trace),
+            concurrent=fcntl is not None,
         )
         emitter.emit("mcp_server_started",
             store_path=args.store,
-            trace_path=args.trace,
+            trace_path=str(trace),
         )
 
     mcp.run(transport="stdio")

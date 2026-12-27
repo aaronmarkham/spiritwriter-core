@@ -14,9 +14,9 @@ spiritwriter takes the middle out. The answer is worked out from the data itself
 
 | The question | How it gets settled | |
 |---|---|---|
-| **Is this the same thing?** | Identity is computed from the content, never assigned | [Canonical forms](#is-this-the-same-thing), [entity resolution](#the-bear-problem) |
+| **Is this the same thing?** | Worked out from the content, not handed out by a registry | [Canonical forms](#is-this-the-same-thing), [entity resolution](#the-bear-problem) |
 | **What happened?** | Every step is chained to the one before by its hash | [Traces and session recorders](#what-happened) |
-| **Who was allowed to do it?** | Keys, scopes and budgets travel with the work | [Entitlements, signing, encryption](#who-was-allowed-to-do-it) |
+| **Who was allowed to do it?** | Keys, scopes and limits travel with the work | [Entitlements, signing, encryption](#who-was-allowed-to-do-it) |
 | **What did we learn?** | Knowledge is stored under the hash of what it says | [Memory shards](#what-did-we-learn) |
 
 ## Install
@@ -28,7 +28,7 @@ pip install "spiritwriter[network]"     # + IPFS backend
 pip install "spiritwriter[s3]"          # + S3 backend
 ```
 
-Python 3.9+. To work on it: `pip install -e ".[dev,sealed,network,pdf,mcp]"`.
+Python 3.9+, or 3.10+ for the MCP server. To work on it: `pip install -e ".[dev,sealed,network,pdf,mcp]"`.
 
 ## Is this the same thing?
 
@@ -53,7 +53,7 @@ Similarity scores can't do this. Over **200 pairs** of structures, this rule set
 
 Records about people and things are messier. One document says "Bear is Aaron's favorite." Another says "Aaron's dog Bear, a Borador." A third mentions Bear, the beer. Match on the name and the dog becomes a beer. Match on embeddings and you can't say why.
 
-The resolver hashes the *defining fields* instead (name, kind, owner) into an **Entity Sense Signature**. Two sources that know the same defining fields get the same signature. Where they know different ones, it scores the overlap, merges only when that is strong, and flags the rest for a person.
+The resolver hashes the *defining fields* instead (name, kind, owner) into an **Entity Sense Signature**. Two sources that know the same defining fields get the same signature. Where a field differs, it compares the rest, merges only on a strong match, and flags the weaker ones for a person.
 
 ```python
 from spiritwriter.fabric.canonicalize import CanonicalRegistry, CanonicalSchema
@@ -79,7 +79,11 @@ with CanonicalRegistry("people.db", schema) as registry:      # one SQLite file 
 
 **0 wrong merges across 5 benchmark corpora**, with every true match either merged or flagged. No embeddings and no LLM decide a merge. [Measurements, and how we tried to break it](docs/benchmarks/runs-log.md).
 
-It only evens out case and spacing, so [normalize before you resolve](docs/entity-resolution.md#normalize-before-you-resolve).
+Three things to know:
+
+- **Sparse records merge too easily.** A field that is missing doesn't count against a match, so a record that only says "Bear" merges into the dog, and two that only say "Smith" merge with each other. Hold back records that lack their defining fields.
+- **It only evens out case and spacing,** so [normalize before you resolve](docs/entity-resolution.md#normalize-before-you-resolve).
+- **`entity_id` is local** to your registry file. What two registries share without talking is the signature, not the ID.
 
 **Deeper:** [Entity Resolution](docs/entity-resolution.md), [Shingled Extraction](docs/shingled-extraction.md).
 
@@ -90,6 +94,7 @@ An agent's own summary of its work isn't evidence. A trace is: each event carrie
 ```python
 from spiritwriter.fabric import TraceEmitter, read_events_since, verify_chain
 
+# one file per run
 trace = TraceEmitter(run_id="run-001", agent_id="builder", out_path="run-001.jsonl")
 trace.emit("task_started", task="migrate the schema")
 trace.emit("task_completed", result="success")
@@ -101,9 +106,9 @@ events[0]["task"] = "drop the schema"
 assert not verify_chain(events)
 ```
 
-Someone who controls the file could still rewrite the whole chain, or cut events off the end. Sign events with Ed25519, or keep the latest hash somewhere else, to catch that.
+Someone who controls the file could still rewrite the whole chain, or cut events off the end. Keep the latest hash somewhere else to catch both. Events can also be signed with Ed25519. That catches a rewrite if you check the signatures, which `verify_chain` doesn't, but never a cut.
 
-**Record your coding agents.** Hooks turn whole sessions into traces: the main agent, its subagents, every tool call. Prompts and tool inputs are kept as hashes and short summaries, not as text.
+**Record your coding agents.** Hooks turn sessions into traces: the main agent, its subagents, every tool call. Prompts and tool inputs are kept as hashes and short summaries, not as text. In Kiro, recording tool calls is off until you run `spiritwriter-kiro-hook on`, and telling subagents apart is unconfirmed.
 
 | | Command | Setup |
 |---|---|---|
@@ -116,7 +121,7 @@ Both need Linux or macOS. A shard can cite the session it was learned in, so a c
 
 ## Who was allowed to do it?
 
-Handing work to another agent shouldn't mean handing over the keys to everything. A token carries the decryption keys, scopes, capabilities and budget for one job, and the store checks it before it decrypts anything.
+Handing work to another agent shouldn't mean handing over the keys to everything. A token carries the decryption keys, scopes, capabilities and budget for one job. Before it decrypts anything, the store checks that the token hasn't expired, may read, and covers the scope.
 
 ```python
 from spiritwriter.fabric import (
@@ -143,6 +148,8 @@ print(store.hydrate_with_entitlement(token))    # all the summarizer can read
 
 An agent can pass on part of what it was given, signing with its own key. Each step can only narrow what's allowed, and anyone can check the whole chain.
 
+The rest is checked by whoever runs the work: `BudgetTracker` for spending, and `verify_cap_chain` and `authorize_chain` for a chain that was passed on. The store doesn't do those for you.
+
 **Privacy is a setting.** The same shard can be public and signed, encrypted for the people you name, or sealed so that even whoever runs the server can't read it. That choice is its [posture](docs/shard-postures.md).
 
 **Deeper:** [Entitlements](docs/entitlements.md), [Jobs](docs/jobs.md), [Encryption](docs/encryption.md).
@@ -155,7 +162,7 @@ Memory is what the rest rests on. A shard is a small bundle of facts, decisions 
 from spiritwriter.fabric import MemoryShard, ShardAtom, ShardStore
 from spiritwriter.fabric.shard import AtomKind, DecayClass
 
-store = ShardStore("~/.myapp/shards")
+store = ShardStore("./shards")
 ref = store.put(MemoryShard(
     atoms=[
         ShardAtom(text="Project uses FastAPI", kind=AtomKind.FACT,

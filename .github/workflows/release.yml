@@ -34,7 +34,7 @@ jobs:
       # not on tags, so a tag on an untested commit would otherwise slip through).
       - name: Install + run test suite
         run: |
-          pip install -e ".[dev,sealed,network]"
+          pip install -e ".[dev,sealed,network,mcp]"
           python -m pytest tests/ -q
 
       # Guard 2 — tag must match the packaged version. Read from pyproject via
