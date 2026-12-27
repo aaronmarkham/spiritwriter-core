@@ -17,6 +17,8 @@ from typing import Any, Callable, Iterator, NamedTuple
 
 from spiritwriter.fabric.shard import _canonical_json, _sha256, _now_iso
 
+from spiritwriter.fabric._filelock import exclusive
+
 
 class TraceChainError(ValueError):
     """A trace file is in a state that can't be safely extended or read.
