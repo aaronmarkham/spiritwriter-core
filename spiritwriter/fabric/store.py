@@ -26,7 +26,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator, TypeVar
 
-from spiritwriter.fabric.shard import MemoryShard, ShardRef, DecayClass
+from cryptography.exceptions import InvalidSignature
+
+from spiritwriter.fabric.emitter import parse_trace_ref
+from spiritwriter.fabric.shard import (
+    AtomKind, AtomStatus, DecayClass, MemoryShard, ShardAtom, ShardRef,
+    pubkey_thumbprint, public_key_of,
+)
 from spiritwriter.fabric.crypto import EncryptedShard, encrypt_shard, decrypt_shard, DecryptionError
 from spiritwriter.fabric.entitlement import (
     EntitlementToken, validate_capability, validate_scope,
@@ -43,6 +49,15 @@ except ImportError:  # pragma: no cover - Windows
 logger = logging.getLogger(__name__)
 
 _T = TypeVar("_T")
+
+# Between a scope and the shard that the attestations in it are about.
+_ATTEST = ":attest:"
+
+
+def _statement(record: MemoryShard) -> tuple:
+    """What an attestation says, apart from who says it."""
+    atom = record.atoms[0]
+    return atom.status, atom.confidence, atom.source_ref
 
 # Temp files left by a killed writer are only swept once this old, so a live
 # writer's in-flight temp file is never removed.
@@ -448,19 +463,39 @@ class ShardStore:
     # === Core Operations ===
 
     def put(self, shard: MemoryShard) -> ShardRef:
-        """Store a shard. Returns its ref. Idempotent (content-addressed)."""
+        """Store a shard. Returns its ref. Idempotent (content-addressed).
+
+        The first writer's metadata stays, with one exception: a shard without
+        an ``origin`` belongs to nobody, so it takes the longer-lived
+        ``decay_class`` of the two.
+        """
+        shard._check()
         shard_id = shard.shard_id
         path = self._shard_path(shard_id)
 
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(path, shard.to_json())
+        elif shard.origin is None:
+            self._keep_longer(shard)
 
         # Always ensure it is indexed, even if the file already existed: a
         # crash after the file write must not leave the shard unindexed.
         self._index_add(shard.scope, shard_id)
 
         return shard.ref
+
+    def _keep_longer(self, shard: MemoryShard) -> None:
+        """Raise the stored copy's decay class to that of ``shard`` if it lives longer."""
+        lifetimes = list(DecayClass)  # longest first
+        with self._index_lock():
+            try:
+                stored = self.get(shard.shard_id)
+            except ValueError:  # unreadable, which get() reports to whoever wants it
+                return
+            if stored is not None and lifetimes.index(shard.decay_class) < lifetimes.index(stored.decay_class):
+                stored.decay_class = shard.decay_class
+                _atomic_write_text(self._shard_path(shard.shard_id), stored.to_json())
 
     def get(self, shard_id: str) -> MemoryShard | None:
         """Retrieve a shard by content address.
@@ -587,6 +622,136 @@ class ShardStore:
             if any(atom.entity == entity_key for atom in shard.atoms)
         ]
 
+    # === Attestations ===
+
+    def attest(
+        self,
+        shard: str | ShardRef,
+        origin: str,
+        *,
+        session: str | None = None,
+        trace_ref: str | None = None,
+        confidence: float = 1.0,
+        status: AtomStatus | str | None = None,
+        source_ref: str | None = None,
+        private_key: bytes | None = None,
+    ) -> ShardRef:
+        """Put on record that ``origin`` says a stored shard holds.
+
+        The record is a shard of its own that points at the other one, so any
+        number of agents can vouch for the same content without changing its
+        address. Saying the same thing twice from one session records it once.
+        Saying something else replaces what was said before in that session: the
+        earlier record stays, and ``parent_shard_id`` of the new one points at it.
+
+        Args:
+            shard: what is being vouched for. It has to be in this store.
+            origin: who says so.
+            session: the ``run_id`` it was learned in. Taken from ``trace_ref``
+                if left out, and has to match it if both are given.
+            trace_ref: ``chain:<run_id>#<event hash>`` of the exact event.
+            confidence: how sure they are.
+            status: ``denied`` or ``ended`` to say it does not hold, or no longer.
+            source_ref: where they have it from.
+            private_key: Ed25519 seed to sign the record with.
+        """
+        if not isinstance(origin, str) or not origin.strip():
+            raise ValueError("origin must be a non-empty string")
+        shard_id = shard if isinstance(shard, str) else shard.shard_id
+        target = self.get(shard_id)
+        if target is None:
+            raise KeyError(f"Shard {shard_id} not found")
+        if trace_ref is not None:
+            run_id = parse_trace_ref(trace_ref).run_id
+            if session is not None and session != run_id:
+                raise ValueError(f"session {session!r} is not the run in trace_ref, {run_id!r}")
+            session = run_id
+        said = f"{origin} says shard {shard_id} holds"
+        public_key = None if private_key is None else public_key_of(private_key)
+        if public_key is not None:
+            # In the text, so that it is in the address: signing something that
+            # was said before must not be taken for a repeat and dropped.
+            said += f", signed by {pubkey_thumbprint(public_key)}"
+        record = MemoryShard(
+            atoms=[ShardAtom(
+                text=said, kind=AtomKind.FACT, entity=shard_id, key="holds", value="yes",
+                confidence=confidence, status=status, source_ref=source_ref,
+                qualifiers=[f"according to {origin}"],  # hydration leaves the text out
+            )],
+            scope=f"{target.scope}{_ATTEST}{shard_id}",
+            origin=origin,
+            session=session,
+            trace_ref=trace_ref,
+            decay_class=target.decay_class,
+        )
+
+        def authentic(r: MemoryShard) -> bool:
+            if public_key is None:
+                return r.signature is None
+            try:
+                return r.verify(public_key)
+            except (ValueError, InvalidSignature):
+                return False
+
+        with self._index_lock():
+            earlier = [
+                r for r in self.by_scope(record.scope)
+                if (r.origin, r.session) == (origin, session) and r.atoms
+                and (r.atoms[0].text == said or r.atoms[0].text.startswith(f"{said}, replacing "))
+                and authentic(r)
+            ]
+            replaced = {r.parent_shard_id for r in earlier}
+            standing = [r for r in earlier if r.shard_id not in replaced]
+            if standing:
+                last = max(standing, key=lambda r: (r.created_at, r.shard_id))
+                if _statement(last) == _statement(record):
+                    return last.ref
+                # In the text as well, so that going back to an earlier view
+                # is a new record and not a repeat of the old one.
+                record.atoms[0].text = f"{said}, replacing {last.shard_id}"
+                record.parent_shard_id = last.shard_id
+            if private_key is not None:
+                record.sign(private_key)
+                # Neither signature nor created_by is in the address, so a copy
+                # without them could have got here first and would keep its place.
+                stored = self.get(record.shard_id)
+                if stored is not None and not authentic(stored):
+                    _atomic_write_text(self._shard_path(record.shard_id), record.to_json())
+            return self.put(record)
+
+    def attestations(self, shard: str | ShardRef) -> list[MemoryShard]:
+        """Everyone on record in this store about a shard, for it or against it.
+
+        A record whose ``parent_shard_id`` is another one here replaces it: the
+        same voice changed its mind.
+
+        Whether to believe them is up to you. ``origin`` is only a name unless
+        the record is signed, so check with :meth:`MemoryShard.verify`.
+
+        The shard's own scope decides where to look, because write access goes
+        by scope. If the shard is not in this store, pass a :class:`ShardRef`,
+        which carries it. An id alone then finds nothing.
+        """
+        shard_id = shard if isinstance(shard, str) else shard.shard_id
+        scope = self._scope_of(shard_id)
+        if scope is None and isinstance(shard, ShardRef):
+            scope = shard.scope
+        if scope is None:
+            return []
+        return [
+            record
+            for record in self.by_scope(f"{scope}{_ATTEST}{shard_id}")
+            if record.origin is not None and any(a.entity == shard_id and a.key == "holds" for a in record.atoms)
+        ]
+
+    def _scope_of(self, shard_id: str) -> str | None:
+        """The scope of a shard held here, in the clear or not. No network."""
+        for path in (self._shard_path(shard_id), self._encrypted_path(shard_id), self._sealed_path(shard_id)):
+            raw = _read_if_there(path)
+            if raw is not None:
+                return json.loads(raw).get("scope")
+        return None
+
     def list_scopes(self) -> list[str]:
         """List all scopes that have shards."""
         return list(self._load_index().keys())
@@ -710,7 +875,8 @@ class ShardStore:
         """Remove shards whose decay class has expired.
 
         TTL is measured from last_checked if set (actively polled shards
-        stay alive), otherwise from created_at.
+        stay alive), otherwise from created_at. An attestation stays for as
+        long as the shard it is about does.
 
         Returns count of pruned shards.
         """
@@ -724,7 +890,8 @@ class ShardStore:
             DecayClass.CHECKPOINT: 4 * 3600,
         }
 
-        for shard in list(self.iter_all()):
+        # Attestations last, so that what they are about is already settled.
+        for shard in sorted(self.iter_all(), key=lambda s: s.scope.count(_ATTEST)):
             ttl = ttls.get(shard.decay_class)
             if ttl is None:
                 continue  # permanent — never prune
@@ -737,6 +904,9 @@ class ShardStore:
                     anchor.replace("Z", "+00:00")
                 ).timestamp()
                 if now - anchor_ts > ttl:
+                    about, marker, target = shard.scope.rpartition(_ATTEST)
+                    if marker and self._scope_of(target) == about:
+                        continue
                     self.delete(shard.shard_id)
                     pruned += 1
             except Exception:

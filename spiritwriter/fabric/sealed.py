@@ -29,7 +29,8 @@ Note on shard_id and low-entropy plaintext:
     uses this is fine, but if your threat model includes "operator must
     not be able to confirm whether plaintext X was sealed" and plaintext
     space is small (e.g., names), the operator can dictionary-attack
-    shard_id by reconstructing candidate atoms+scope+origin and hashing.
+    shard_id by reconstructing candidate atoms+scope (and origin, if it
+    has one) and hashing.
     The fix is at the *caller* layer: include a high-entropy nonce atom
     in the shard before sealing. See docs/encryption.md, section
     "Per-Seal Uniqueness for Low-Entropy Plaintext".
@@ -165,7 +166,7 @@ class SealedShard:
     owner_pubkey: bytes       # 32-byte Curve25519 public key
     atom_count: int
     created_at: str
-    origin_agent: str
+    origin_agent: str | None
     content_hash: str         # SHA-256 of plaintext for integrity check
 
     def to_dict(self) -> dict[str, Any]:

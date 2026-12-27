@@ -170,14 +170,31 @@ ref = store.put(MemoryShard(
         ShardAtom(text="Always run migrations before deploying", kind=AtomKind.CONVENTION,
                   entity="myproject", key="deploy_rule", value="migrations-first"),
     ],
-    scope="project:myproject", origin="dev-agent", decay_class=DecayClass.STABLE,
+    scope="project:myproject", decay_class=DecayClass.STABLE,
 ))
 
 print(store.hydrate([ref]))     # ready to go in a prompt
 ```
 
+The address comes from the content alone, so another agent that stores the same thing gets the same one, on any machine. Who said so is kept beside it, as small records that point at it:
+
+```python
+from spiritwriter.fabric import MemoryShard, ShardAtom, ShardStore
+
+store = ShardStore("./shards")
+fact = MemoryShard(atoms=[ShardAtom(text="Retry limit is 3")], scope="project:myproject")
+ref = store.put(fact)
+
+store.attest(ref, "ann", session="run-001")
+store.attest(ref, "bob", source_ref="design doc")
+
+assert store.put(fact).shard_id == ref.shard_id                     # still one fact
+assert {r.origin for r in store.attestations(ref)} == {"ann", "bob"}  # two voices behind it
+```
+
+"The same thing" means the same words in the same scope. Matching different words for one fact is up to you, or to [Nautilus](https://github.com/aaronmarkham/nautilus).
+
 - **Nothing is overwritten.** A new shard can point back to the one it replaces. Named refs give you "the latest" without losing what came before.
-- **The same fact has the same address,** whichever agent stored it. The shard around it also records who that was.
 - **Conditions stay attached.** An atom can say it only holds at noon, is disputed, or is no longer true, and the prompt says so too.
 - **Old things expire** when you want them to: 90 days, 14 days, a day, a few hours, or never.
 - **It is files.** Plain JSON on disk, laid out like Git. Share it over a private IPFS swarm or S3 if you need to.

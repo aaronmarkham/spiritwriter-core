@@ -21,6 +21,7 @@ pip install -e /path/to/spiritwriter-core
 |---------|-----------|
 | **ShardAtom** | Smallest unit of knowledge. Has `text`, `kind`, optional `entity`/`key`/`value`. Content-addressed (SHA-256). |
 | **MemoryShard** | Bundle of atoms with scope, origin, decay class, tags. Immutable — edits create new shards. Content-addressed. |
+| **Attestation** | Record that someone vouches for a shard: `store.attest(ref, "agent-name")`. Store shared knowledge without an `origin`, so every agent gets the same `shard_id`, then attest to it. `store.attestations(ref)` lists who did. |
 | **ShardRef** | Lightweight pointer (shard_id + scope + label). Pass these instead of full content. |
 | **ShardStore** | File-based content-addressed store. Git-style object layout (`ab/cd1234...json`). Named refs like git branches. Optional network resolver for L2 fallback (see `skills/network/SKILL.md`). |
 | **Named Ref** | Human-readable pointer to a shard (e.g., `project-csp` → shard_id). Updated when shards are superseded. |
@@ -205,7 +206,7 @@ shard-directory/
 ## Key Properties
 
 - **Immutable**: Content changes produce a new shard with a new ID
-- **Content-addressed**: SHA-256 of (atoms + scope + origin, plus session if set). Same content = same ID. Dedup is free.
+- **Content-addressed**: SHA-256 of (atoms + scope), plus origin and session when set. Same content = same ID. Dedup is free.
 - **File-based**: No database required. Git-style object layout.
 - **Network-ready**: Optional IPFS resolver for L2 fallback. See `skills/network/SKILL.md`.
 - **Pull-based**: Agents get refs (pointers), not content. They pull what they need.

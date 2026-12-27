@@ -129,7 +129,16 @@ The first tag is special: it becomes `ref.label` and the `label` attribute on th
 
 ### What's in the shard_id
 
-The shard ID is `sha256(canonical_json(atoms + scope + origin))`, plus `session` when it is set. That's it.
+The shard ID is `sha256(canonical_json(atoms + scope))`, plus `origin` and `session` when they are set. That's it.
+
+That gives two kinds of shard:
+
+| | What it holds | Same ID when |
+|---|---|---|
+| No `origin` | content only | anyone stores the same atoms in the same scope |
+| With an `origin` | who said it | the same agent says the same thing (in the same `session`, if set) |
+
+**For something others may find too, leave `origin` out** and [attest to it](#who-says-so). Shards that name an origin keep the IDs they always had, so existing stores and code work as before.
 
 ```python
 shard2 = MemoryShard(
@@ -140,13 +149,46 @@ shard2 = MemoryShard(
 assert shard.shard_id == shard2.shard_id    # different created_at, same ID
 ```
 
-What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms+scope+origin (and `session`, when set) are the same shard regardless of when or how they were minted.
+What's *not* in the ID: `created_at`, `tags`, `meta`, `decay_class`, `last_checked`, `parent_shard_id`, `trace_ref`. These are descriptive metadata, not content. Two shards with the same atoms and scope (and `origin` and `session`, when set) are the same shard regardless of when or how they were minted, and the first one stored keeps its metadata.
 
-This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today, and a network of agents converges on a single object instead of a swarm of near-duplicates.
+There is one exception. A shard without an `origin` belongs to nobody, so storing it again raises its `decay_class` if the new one lives longer. Its age still counts from the first time, and a second writer's `tags`, `meta` and `parent_shard_id` are dropped. If who replaced what matters, give the shard an origin.
+
+This is deliberate. It means an agent re-deriving the same knowledge tomorrow gets the same ID it got today. Without an `origin`, a network of agents converges on a single object instead of a swarm of near-duplicates.
+
+Atom order counts, and so do `confidence` and `source_ref`, because they are all in the serialized atom. Put how sure you are, and where you have it from, on the attestation instead.
+
+### Who says so
+
+`store.attest()` records that someone vouches for a stored shard. The record is an ordinary shard with an `origin`, whose atom is about the other shard's ID, so it can be signed, encrypted and shared like any other.
+
+```python
+ref = store.put(MemoryShard(atoms=[fact], scope="project:myproject"))
+
+store.attest(ref, "ann", trace_ref=trace_ref)            # session is taken from the trace ref
+store.attest(ref, "bob", confidence=0.8, source_ref="design doc")
+store.attest(ref, "cat", status="denied")                # says it is not true
+
+for record in store.attestations(ref):
+    print(record.origin, record.session, record.atoms[0].status)
+```
+
+- Saying the same thing twice from one session records it once.
+- Saying something else from that session replaces it. Both records stay, and `parent_shard_id` of the new one points at the old one, so you can tell the latest word. Another session, or another key, is counted as another voice.
+- Attestations last as long as the shard they are about.
+- Only the shard's own scope is searched, because write access goes by scope. If the shard isn't in this store, pass its `ShardRef`, not just the ID.
+- `origin` is only a name. Pass `private_key` to sign, and check with `record.verify(public_key)`.
+- Attestations live in the scope `<scope>:attest:<shard_id>`, so they stay out of prompts built from the scope itself. A token for `project:*` covers them, and one for exactly `project:myproject` doesn't.
+- Nothing counts votes. That is what [Nautilus](https://github.com/aaronmarkham/nautilus) is for.
+- The shard has to be in the store in the clear, not only encrypted.
+- Vouching for a shard does not set `parent_shard_id` to it. That field means that one record replaces another.
+
+A shard without an origin refuses `session`, `trace_ref`, a signature and `cap_id`. They say who made it, and only the first writer's would be kept.
+
+**Sealed and encrypted shards show their `shard_id`.** Without an origin it is easier to guess what is inside by hashing candidates. See [Per-Seal Uniqueness](encryption.md) if that matters.
 
 ### Which session learned it
 
-`trace_ref` is not in the ID, so without more, two sessions that learn the same thing produce one shard and only the first one's link is kept. Set `session` to the trace's `run_id` to keep both:
+On a shard with an `origin`, `trace_ref` is not in the ID, so without more, two sessions that learn the same thing produce one shard and only the first one's link is kept. Attesting takes care of this. If you store shards with an origin yourself, set `session` to the trace's `run_id` to keep both:
 
 ```python
 from spiritwriter.agents.claude_code import current_trace_ref
@@ -160,7 +202,7 @@ shard = MemoryShard(
 )
 ```
 
-The store does not index shards by session, or answer "which sessions have said this?". To ask that, compare shards by scope, origin and `[a.content_hash for a in shard.atoms]`, and collect their `session`s.
+The store does not index shards by session. To ask which sessions have said something, store it without an origin and collect the `session`s of `store.attestations(ref)`.
 
 ### DecayClass — how long shards live
 

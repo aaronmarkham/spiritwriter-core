@@ -4,6 +4,23 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [0.12.8] — 2026-12-27
+
+**The same content has the same address, whoever stores it.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
+
+### Added
+- `MemoryShard.origin` is optional. Without it, `shard_id` covers atoms and scope only.
+- `ShardStore.attest()` records that an agent vouches for a stored shard, or denies it, with its session, trace link, confidence, source and signature. `ShardStore.attestations()` lists them. An attestation is an ordinary shard that names an origin. A change of mind points at the record it replaces.
+
+### Changed
+- Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
+- `prune_expired()` keeps an attestation for as long as the shard it is about.
+- A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
+
+### Compatibility
+- Shards that name an `origin` keep their `shard_id`, and code that sets one works as before.
+- Earlier releases refuse to load a shard without an `origin`, so upgrade readers before writers.
+
 ## [0.12.7] — 2026-12-26
 
 **The MCP server runs on version 2 of the `mcp` package.** It had failed to start on new installs since that came out in July 2026.

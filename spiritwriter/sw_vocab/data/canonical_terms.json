@@ -69,7 +69,7 @@
   {
     "term": "MemoryShard",
     "category": "primitive",
-    "definition": "Content-addressed bundle of knowledge atoms. shard_id = SHA-256 of canonical JSON of {atoms, scope, origin}.",
+    "definition": "Content-addressed bundle of knowledge atoms. shard_id = SHA-256 of canonical JSON of {atoms, scope}, plus origin and session when set.",
     "defined_in": "spiritwriter/fabric/shard.py",
     "aliases": [
       "memory shard"

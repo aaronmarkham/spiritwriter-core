@@ -142,6 +142,12 @@ def generate_signing_keypair() -> tuple[bytes, bytes]:
     return sk_bytes, pk_bytes
 
 
+def public_key_of(private_key_bytes: bytes) -> bytes:
+    """The raw public key that belongs to a 32-byte Ed25519 seed."""
+    return Ed25519PrivateKey.from_private_bytes(private_key_bytes).public_key().public_bytes(
+        encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+
+
 def pubkey_thumbprint(pubkey_bytes: bytes) -> str:
     """sha256 hex digest of an Ed25519 public key.
 
@@ -293,10 +299,15 @@ class MemoryShard:
 
     The fundamental unit of distributable agent memory.
     Immutable once created — content changes produce a new shard.
+
+    Without an ``origin`` it holds content only: whoever stores the same atoms in
+    the same scope gets the same ``shard_id``. Say who vouches for it with
+    :meth:`ShardStore.attest`. With an ``origin`` it records who said it, and the
+    same content from someone else is another shard.
     """
     atoms: list[ShardAtom]
     scope: str                           # entitlement boundary
-    origin: str                          # creating agent id
+    origin: str | None = None            # agent that said it, or None for content only
     decay_class: DecayClass = DecayClass.STABLE
     created_at: str = field(default_factory=_now_iso)
     trace_ref: str | None = None         # link to trace chain
@@ -314,6 +325,20 @@ class MemoryShard:
     session: str | None = None
 
     def __post_init__(self) -> None:
+        self._check()
+
+    def _check(self) -> None:
+        """Refuse what could be written but never loaded again. Run on writing
+        too, because fields can be set after construction."""
+        if self.origin is None:
+            # These say who made it. On content that anyone may arrive at, the
+            # first writer's would stick and everyone else's would be lost.
+            maker = [n for n in ("session", "trace_ref", "created_by", "signature", "cap_id")
+                     if getattr(self, n) is not None]
+            if maker:
+                raise ValueError(
+                    f"a shard without an origin can't carry {', '.join(maker)}; "
+                    "give it an origin, or store it and use ShardStore.attest()")
         if self.session is not None:
             if not isinstance(self.session, str):
                 raise TypeError(f"session must be a string, got {type(self.session).__name__}")
@@ -322,13 +347,14 @@ class MemoryShard:
 
     @property
     def shard_id(self) -> str:
-        """Content address — deterministic hash of atoms + scope + origin,
-        plus session when set."""
+        """Content address — deterministic hash of atoms + scope, plus origin
+        and session when set."""
         content: dict[str, Any] = {
             "atoms": [a.to_dict() for a in self.atoms],
             "scope": self.scope,
-            "origin": self.origin,
         }
+        if self.origin is not None:
+            content["origin"] = self.origin
         if self.session is not None:
             content["session"] = self.session
         return _sha256(_canonical_json(content))
@@ -361,14 +387,16 @@ class MemoryShard:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize for storage/transport."""
+        self._check()
         d: dict[str, Any] = {
             "shard_id": self.shard_id,
             "atoms": [a.to_dict() for a in self.atoms],
             "scope": self.scope,
-            "origin": self.origin,
             "decay_class": self.decay_class.value,
             "created_at": self.created_at,
         }
+        if self.origin is not None:
+            d["origin"] = self.origin
         if self.session is not None:
             d["session"] = self.session
         if self.trace_ref:
@@ -400,7 +428,7 @@ class MemoryShard:
         shard = cls(
             atoms=[ShardAtom.from_dict(a) for a in d["atoms"]],
             scope=d["scope"],
-            origin=d["origin"],
+            origin=d.get("origin"),
             decay_class=DecayClass(d.get("decay_class", "stable")),
             created_at=d.get("created_at", _now_iso()),
             trace_ref=d.get("trace_ref"),
@@ -464,6 +492,8 @@ class MemoryShard:
             pubkey_bytes: optional 32-byte raw public key. Derived from
                 the private key if omitted.
         """
+        if self.origin is None:
+            raise ValueError("a shard without an origin has no author to sign it; use ShardStore.attest()")
         sk = Ed25519PrivateKey.from_private_bytes(private_key_bytes)
         derived_pk = sk.public_key().public_bytes(
             encoding=serialization.Encoding.Raw,

@@ -70,7 +70,7 @@ The library is layered. Each layer adds one capability on top of the layer below
 
 ### Shards
 
-A **MemoryShard** is the unit of knowledge — an immutable bundle of structured atoms with an entitlement scope and a decay class. The `shard_id` is `SHA-256(atoms + scope + origin)`, so same content always produces the same ID, and two agents producing identical knowledge produce a single object.
+A **MemoryShard** is the unit of knowledge — an immutable bundle of structured atoms with an entitlement scope and a decay class. The `shard_id` is `SHA-256(atoms + scope)`, plus `origin` and `session` when set. Leave `origin` out, and two agents producing identical knowledge produce a single object. With it, each agent keeps its own.
 
 Atoms have a `kind` (`FACT`, `DECISION`, `CONVENTION`, `INSTRUCTION`, ...) that controls how they render at hydration time. The kind isn't decorative — it signals intent to consuming agents.
 
