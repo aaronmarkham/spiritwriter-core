@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "spiritwriter"
 version = "0.12.5"
-description = "Agent memory you own — content-addressed memory shards, provable traces, scoped delegation, and entity resolution, local-first"
+description = "Computed identity, provable traces, scoped delegation and content-addressed memory for agents that share no central authority. Local-first"
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"
@@ -13,7 +13,7 @@ authors = [
     {name = "Aaron Markham"},
     {name = "Lilit (AI)"},
 ]
-keywords = ["agent-memory", "content-addressed", "knowledge-base", "llm", "shards", "provenance"]
+keywords = ["agents", "provenance", "content-addressed", "entity-resolution", "canonicalization", "delegation", "agent-memory", "llm"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

@@ -38,7 +38,7 @@ That pipeline needs embedding infrastructure (vec0), LLM calls in the clustering
 
 1. **Entity Sense Signatures (ESS)** — from the "Bear Problem" analysis in the CMC spec. Multiple records mention "Bear": person, pet, or brand? ESS resolves it by hashing the *defining fields* together (name + DOB + gender), not the surface string. Same defining fields = same entity, regardless of how the source spelled it.
 2. **Tiered confidence resolution** — from the Graphiti/Zep pattern of escalating from deterministic to fuzzy to LLM-assisted. CMC-Lite implements T1 (exact ESS) through T4 (weak context) without requiring LLM calls.
-3. **Phalanx (overlapping windows)** — from the overlapping-window extraction pattern. The pipeline ([examples/extract_memory.py](examples/extract_memory.py)) uses overlapping text chunks so facts spanning chunk boundaries get captured by at least two passes. Originally called "shingles" (overlapping roof tiles); renamed Phalanx because the metaphor is stronger (overlapping shields, mutual coverage, defensive strength) and avoids the medical connotation. Variable names in `extract_memory.py` still say "shingle" for historical reasons.
+3. **Phalanx (overlapping windows)** — from the overlapping-window extraction pattern. The pipeline ([examples/extract_memory.py](../examples/extract_memory.py)) uses overlapping text chunks so facts spanning chunk boundaries get captured by at least two passes. Originally called "shingles" (overlapping roof tiles); renamed Phalanx because the metaphor is stronger (overlapping shields, mutual coverage, defensive strength) and avoids the medical connotation. Variable names in `extract_memory.py` still say "shingle" for historical reasons.
 
 The CanonicalRegistry documented below is the runtime half; `extract_memory.py` is the ingestion half. Together: extract atoms from text using overlapping windows, then resolve entities across atoms using ESS + tiered matching.
 
@@ -627,3 +627,30 @@ The `_meta` table holds the schema hash. Reopening with a different schema raise
 - **Not a graph database.** Sightings link to one canonical entity; merges record provenance. There's no relationship layer between entities.
 
 For richer matching (semantic similarity, multi-modal entities, LLM-assisted disambiguation), the [full CMC pipeline](specs/cmc-spec-v0.1.md) is the upgrade path.
+
+## The Bear Problem
+
+You're extracting facts about Aaron from a stack of documents. Document 1 surfaces "Bear is Aaron's favorite." Document 2: "Aaron and Bear were at the park." Document 3: "Aaron's dog Bear, a 10-year-old black lab / border collie mix (a Borador)."
+
+Each document gives partial defining-field coverage, and your extractor classifies Bear three different ways: a name in Document 1, a generic animal in Document 2, a specific dog in Document 3. Three identifiers for the same entity, and they don't align. A naive system keeps them separate (you have three Bears, no convergence as more documents arrive) or collapses by surface name alone (now Bear-the-dog merges with Bear-the-beer brand mentioned in Document 4). Embedding-based systems hallucinate the boundaries — they score "Bear" the dog close to "Bear" the bear close to "Bear" the brand, and the merge decisions become unauditable.
+
+The resolver hashes the *defining fields* (name + entity type + owner + …) into an **Entity Sense Signature (ESS)**, a deterministic identity hash. As more documents land, defining fields accumulate per entity. Document 1 gives `name=Bear, owner=Aaron`. Document 3 adds `entity_type=dog, breed=borador`. The growing field set produces a stable ESS the moment you have enough fields to disambiguate. Fields not yet known don't penalize the match — they're absent from the hash, and ESS overlap rewards the fields you *do* share.
+
+The same primitive handles the inverse: "Carlos Martinez", "MARTINEZ, CARLOS A", and "C. Martinez" across three rosters dedupe into one entity, because their defining fields normalize to the same hash regardless of surface spelling. (One caveat worth knowing up front: the registry normalizes only case and whitespace — anything more is the caller's job. See [Normalize before you resolve](#normalize-before-you-resolve).)
+
+## Two Stores, One per Concern
+
+Two layers, one per concern:
+
+- **`CanonicalRegistry`** — one SQLite file. The entity-resolution index: three tables (`entities`, `sightings`, `merges`), WAL mode for concurrent readers.
+- **`ShardStore`** — content-addressed JSON atoms on disk. The underlying knowledge the registry points at.
+
+The registry holds *which canonical entity each sighting maps to*; the shards hold *what the entity actually is*. Same architecture whether you're on a laptop or a multi-node deployment. See [Memory Shards](memory-shards.md) and [Shard Store](shard-store.md).
+
+## Why It Is Built This Way
+
+- **Local-first.** A `CanonicalRegistry` is one SQLite file; the shards it points at are plain JSON. No service to run, no vector DB to host, no daemon to keep alive. The registry *is* the artifact — email it, version-control it, copy it between machines, restore it from a backup.
+- **Deterministic before fuzzy.** Auto-merge only at T1 and T2. Anything weaker becomes a flagged event for human review. False merges are the worst failure mode in entity resolution, and silent ones are unauditable. The resolver fails loud.
+- **No LLM in the auto-merge path.** LLMs hallucinate, and for entity resolution that means silently combining records of two different people. Deterministic + fuzzy with explicit tiers is verifiable end-to-end; LLM judgment isn't. Use an LLM upstream to extract atoms if you want; keep it out of the merge decision.
+- **Schema-driven, domain-agnostic.** Same engine handles people, products, papers, articles — anything where you can name the defining fields. Tier thresholds tune per domain. The schema's hash is stored on first open; reopening with a different schema raises `ValueError` rather than silently misclassifying records.
+- **Lightweight to bootstrap.** No embedding model to train or host, no GPU, no vector index to rebuild on schema change. From `pip install` to resolving entities in seconds, on a laptop, offline.
