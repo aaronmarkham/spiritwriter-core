@@ -388,9 +388,69 @@ class TestRefs:
             real(src, dst)
 
         monkeypatch.setattr(store_mod.os, "replace", busy)
-        monkeypatch.setattr(store_mod, "_REPLACE_RETRIES", 0)
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 0)
         with pytest.raises(PermissionError):
             store.set_ref("head", "new")
-        monkeypatch.setattr(store_mod, "_REPLACE_RETRIES", 5)
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 5)
         store.set_ref("head", "new")
         assert store.get_ref("head") == "new" and len(refused) == 3
+
+    def test_reads_and_deletes_wait_for_a_file_in_use(self, tmp_path, monkeypatch):
+        store = ShardStore(tmp_path)
+        store.set_ref("head", "a")
+        shard_id = store.put(_shard("x")).shard_id
+        monkeypatch.setattr(store_mod, "_IN_USE_RETRIES", 5)
+        refused = []
+
+        def busy_first(real):
+            tries = []
+
+            def call(self, *args, **kwargs):
+                if self.suffix in (".ref", ".json") and self.name != "index.json" and not tries:
+                    tries.append(1)
+                    refused.append(real.__name__)
+                    raise PermissionError("in use")
+                return real(self, *args, **kwargs)
+            return call
+
+        cls = type(tmp_path)
+        for name, action in [
+            ("read_text", lambda: store.get_ref("head") == "a"),
+            ("read_text", lambda: store.get(shard_id) is not None),
+            ("unlink", lambda: store.delete_ref("head")),
+            ("unlink", lambda: store.delete(shard_id)),
+        ]:
+            with monkeypatch.context() as m:
+                m.setattr(cls, name, busy_first(getattr(cls, name)))
+                assert action()
+        assert refused == ["read_text", "read_text", "unlink", "unlink"]
+
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges")
+    def test_a_symlinked_ref_still_updates_its_target(self, tmp_path):
+        store = ShardStore(tmp_path)
+        store.set_ref("real", "old")
+        (store.refs_dir / "alias.ref").symlink_to("real.ref")
+        store.set_ref("alias", "new")
+        assert store.get_ref("real") == store.get_ref("alias") == "new"
+        assert (store.refs_dir / "alias.ref").is_symlink()
+
+
+def test_a_shard_deleted_while_being_read_falls_through_to_the_network(tmp_path, monkeypatch):
+    shard = _shard("elsewhere")
+
+    class Resolver:
+        def resolve(self, shard_id):
+            return shard
+
+        def resolve_encrypted(self, shard_id):
+            return None
+
+        resolve_sealed = resolve_encrypted
+
+    store = ShardStore(tmp_path, resolver=Resolver())
+    with monkeypatch.context() as m:
+        m.setattr(type(tmp_path), "exists", lambda self, **kw: True)
+        assert store.get_encrypted("b" * 64) is None
+        assert store.get_sealed("b" * 64) is None
+        monkeypatch.setattr(store, "put", lambda s: None)
+        assert store.get(shard.shard_id) == shard

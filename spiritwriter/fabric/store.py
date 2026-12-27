@@ -24,7 +24,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, TypeVar
 
 from spiritwriter.fabric.shard import MemoryShard, ShardRef, DecayClass
 from spiritwriter.fabric.crypto import EncryptedShard, encrypt_shard, decrypt_shard, DecryptionError
@@ -42,6 +42,8 @@ except ImportError:  # pragma: no cover - Windows
 
 logger = logging.getLogger(__name__)
 
+_T = TypeVar("_T")
+
 # Temp files left by a killed writer are only swept once this old, so a live
 # writer's in-flight temp file is never removed.
 _STALE_TMP_SECS = 3600
@@ -49,10 +51,11 @@ _STALE_TMP_SECS = 3600
 # Seconds to wait for the index lock on Windows before giving up.
 _WIN_LOCK_TIMEOUT = 30.0
 
-# Windows refuses to replace a file while a reader has it open, so try again
-# for a while. Elsewhere a refusal is final.
-_REPLACE_RETRIES = 100 if os.name == "nt" else 0
-_REPLACE_WAIT = 0.01
+# Windows refuses to replace or delete a file while a reader has it open, and
+# to open one that is being replaced, so try again for a while. Elsewhere a
+# refusal is final.
+_IN_USE_RETRIES = 100 if os.name == "nt" else 0
+_IN_USE_WAIT = 0.01
 
 
 class _LockState:
@@ -113,7 +116,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        _replace(tmp, path)
+        _unless_in_use(lambda: os.replace(tmp, path))
     except BaseException:
         try:
             os.unlink(tmp)
@@ -123,14 +126,22 @@ def _atomic_write_text(path: Path, text: str) -> None:
     _fsync_dir(path.parent)
 
 
-def _replace(tmp: Path, path: Path) -> None:
-    for _ in range(_REPLACE_RETRIES):
+def _unless_in_use(action: Callable[[], _T]) -> _T:
+    """Do ``action``, waiting for a file that Windows says is in use."""
+    for _ in range(_IN_USE_RETRIES):
         try:
-            os.replace(tmp, path)
-            return
+            return action()
         except PermissionError:
-            time.sleep(_REPLACE_WAIT)
-    os.replace(tmp, path)
+            time.sleep(_IN_USE_WAIT)
+    return action()
+
+
+def _read_if_there(path: Path) -> str | None:
+    """The file's text, or ``None`` if it's absent, even if only just deleted."""
+    try:
+        return _unless_in_use(lambda: path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -293,9 +304,8 @@ class ShardStore:
         (a torn write can end mid-character); anything that isn't a JSON
         object is also corrupt.
         """
-        try:
-            raw = self.index_path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+        raw = _read_if_there(self.index_path)
+        if raw is None:
             return None
         data = json.loads(raw)
         if not isinstance(data, dict):
@@ -463,9 +473,9 @@ class ShardStore:
         rather than proceed as if the data were gone.
         """
         # L1: local file
-        path = self._shard_path(shard_id)
-        if path.exists():
-            return MemoryShard.from_json(path.read_text(encoding="utf-8"))
+        raw = _read_if_there(self._shard_path(shard_id))
+        if raw is not None:
+            return MemoryShard.from_json(raw)
 
         # L2: network fallback
         if self._resolver:
@@ -498,7 +508,7 @@ class ShardStore:
                         del index[scope]
             if changed:
                 self._save_index(index)
-            path.unlink(missing_ok=True)
+            _unless_in_use(lambda: path.unlink(missing_ok=True))
         return True
 
     # === Query Operations ===
@@ -620,14 +630,15 @@ class ShardStore:
         as new shards supersede old ones. The switch is atomic: a reader gets
         the old shard_id or the new one, never an empty ref.
         """
-        _atomic_write_text(self._ref_path(name), shard_id)
+        path = self._ref_path(name)
+        if path.is_symlink():  # update the ref it points at, not the link
+            path = Path(os.path.realpath(path))
+        _atomic_write_text(path, shard_id)
 
     def get_ref(self, name: str) -> str | None:
         """Resolve a named reference to a shard_id."""
-        try:
-            return self._ref_path(name).read_text(encoding="utf-8").strip()
-        except FileNotFoundError:
-            return None
+        raw = _read_if_there(self._ref_path(name))
+        return None if raw is None else raw.strip()
 
     def resolve_ref(self, name: str) -> MemoryShard | None:
         """Resolve a named ref to its full shard.
@@ -645,7 +656,7 @@ class ShardStore:
     def delete_ref(self, name: str) -> bool:
         """Remove a named ref. Returns True if it existed."""
         try:
-            self._ref_path(name).unlink()
+            _unless_in_use(self._ref_path(name).unlink)
             return True
         except FileNotFoundError:
             return False
@@ -755,9 +766,9 @@ class ShardStore:
         collapsed into ``None``, so a transient failure is not mistaken for
         "absent". See :meth:`get` for the full contract.
         """
-        path = self._encrypted_path(shard_id)
-        if path.exists():
-            return EncryptedShard.from_json(path.read_text(encoding="utf-8"))
+        raw = _read_if_there(self._encrypted_path(shard_id))
+        if raw is not None:
+            return EncryptedShard.from_json(raw)
 
         if self._resolver:
             encrypted = self._resolver.resolve_encrypted(shard_id)
@@ -861,10 +872,10 @@ class ShardStore:
         collapsed into ``None``, so a transient failure is not mistaken for
         "absent". See :meth:`get` for the full contract.
         """
-        path = self._sealed_path(shard_id)
-        if path.exists():
+        raw = _read_if_there(self._sealed_path(shard_id))
+        if raw is not None:
             from spiritwriter.fabric.sealed import SealedShard
-            return SealedShard.from_json(path.read_text(encoding="utf-8"))
+            return SealedShard.from_json(raw)
 
         if self._resolver:
             sealed = self._resolver.resolve_sealed(shard_id)

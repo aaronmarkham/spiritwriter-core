@@ -8,8 +8,8 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 
 ### Fixed
 - `ShardStore.set_ref` emptied the ref before writing the new value, so another process could read `""` in between, and a crash there left it empty. It now switches in one step, like shards and the index ([#110](https://github.com/aaronmarkham/spiritwriter-core/issues/110)). Each call also syncs to disk, so it is slower.
-- `get_ref` and `delete_ref` raised `FileNotFoundError` if another process deleted the ref at the same moment.
-- On Windows, replacing a file that a reader has open is retried for about a second instead of failing at once.
+- `get_ref`, `delete_ref`, `get`, `get_encrypted` and `get_sealed` raised `FileNotFoundError` if another process deleted the file at the same moment. Shards then also skipped the network fallback.
+- On Windows, reading, replacing or deleting a store file that another process has open is retried for about a second instead of failing at once.
 
 ## [0.12.5] — 2026-12-26
 
