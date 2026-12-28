@@ -254,6 +254,7 @@ Self-contained demos that exercise the fabric APIs end-to-end: no LLM calls, no 
 | [05_delegation_with_trace](examples/05_delegation_with_trace/) | Per-key delegation: root → orchestrator → 3 workers, each with its own Ed25519 leaf cap; signed shards trace back to the event that produced them |
 | [06_phalanx_flow](examples/06_phalanx_flow/) | Full pipeline — paper → shingled chunking → atoms → memory shard → delegated job → entity resolution, all under one trace |
 | [07_deliver_a_skill](examples/07_deliver_a_skill/) | Publish a skill where anyone can fetch it, for one agent to open; a second agent, a forged skill and a withdrawn one are refused |
+| [08_agents_on_one_machine](examples/08_agents_on_one_machine/) | Agents on one Linux machine, each as its own user, send each other sealed messages and shards |
 
 Run them under test with `python -m pytest tests/test_demos.py tests/test_delivery.py -v`.
 

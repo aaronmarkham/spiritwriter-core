@@ -19,6 +19,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `seal_token()` and `open_token()` send an entitlement token to one agent. A plain token works for whoever holds it.
 - `key_card()` and `opening_key()` tie the key an agent opens things with to the key it signs with, so a token isn't sealed to an impostor. A card can be withdrawn.
 - `examples/07_deliver_a_skill` publishes a skill for one agent, and shows another agent, a forged skill and a withdrawn one being refused.
+- `spiritwriter-mail`, and `Mailbox` in `spiritwriter.fabric.mailbox`: signed messages and shards between agents on one machine, each sealed to one agent. `examples/08_agents_on_one_machine` sets up a Linux user per agent, which is what keeps their keys apart, and checks that it holds.
 - `TraceEmitter(concurrent=True)` works on Windows, and so do the Claude Code and Kiro recorders, which need it. `spiritwriter-kiro-hook install` still needs a POSIX shell.
 
 ### Changed
