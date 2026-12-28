@@ -1,23 +1,29 @@
 # spiritwriter
 
-**Agents that have never met can agree on what is the same, what happened, and who was allowed to do it. No central authority needed.**
+**Prove where a fact came from, what an agent did, and who allowed it, without relying on anyone else's system.**
 
-A local-first Python library for computed identity, provable traces, scoped delegation and content-addressed memory. No service to run, and no data handed over.
+spiritwriter is a Python library that keeps the proof with the data. You already trust Git to name a commit without asking a server, and this does the same for facts, permissions and history. Whoever holds the files can check them: offline, years later, with no account and no service to call.
+
+It can show who signed something, and whether it has changed since. It can't show whether they were right.
 
 ---
 
-Put two agents on the same problem and they soon disagree about basics. Are these two records one person? Did that step really run, or does the log only say so? Was this agent allowed to read that file? What did we learn last week?
+## You've written this before
 
-The usual answer is to put something in the middle: a registry that hands out IDs, a logging service everyone trusts, a hosted memory that holds everyone's data. Then every agent depends on it, and has to take its word.
+Look through a few of your services. Some of these are probably in there, each one slightly different:
 
-spiritwriter takes the middle out. The answer is worked out from the data itself, or carries its own proof, so whoever holds the data can check it, offline and years later.
-
-| The question | How it gets settled | |
+| What you wrote | Where it goes wrong | What this does instead |
 |---|---|---|
-| **Is this the same thing?** | Worked out from the content, not handed out by a registry | [Canonical forms](#is-this-the-same-thing), [entity resolution](#the-bear-problem) |
-| **What happened?** | Every step is chained to the one before by its hash | [Traces and session recorders](#what-happened) |
-| **Who was allowed to do it?** | Keys, scopes and limits travel with the work | [Entitlements, signing, encryption](#who-was-allowed-to-do-it) |
-| **What did we learn?** | Knowledge is stored under the hash of what it says | [Memory shards](#what-did-we-learn) |
+| A function that tidies records before comparing them | Two services tidy them differently, so one customer ends up with two IDs | [One canonical form](#is-this-the-same-thing) gives everyone the same ID |
+| A run ID and a table of log rows | Anyone who can write to the table can change what happened | [Each step is chained](#what-happened) to the last, so an edit shows |
+| A token that says what a job may do | Whoever receives it has to call you to check it, and can't safely pass on half of it | [The proof travels with the token](#who-was-allowed-to-do-it), and each handoff can only narrow it |
+| A bucket or folder keyed by hash | You build it again for the next project, with a different layout | [One store](#what-did-we-learn), on disk or in S3 |
+
+So somebody builds a platform. One service hands out the IDs, keeps the log and checks the permissions, and it works well while everyone is inside it. Then an agent turns up from outside, a vendor's or a customer's. It can't see your tables, and it has no reason to take your word for what's in them.
+
+If the answer can be checked from the data, nobody has to own the middle. Each side keeps its own files and does its own checking, and they still agree.
+
+If all your agents work for one team, behind one database, use the database. This is for when they don't.
 
 ## Install
 
