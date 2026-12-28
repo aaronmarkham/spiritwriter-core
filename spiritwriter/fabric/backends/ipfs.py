@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -278,19 +279,12 @@ class IPFSBackend:
         return ShardLocation(shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default)
 
     def publish_sealed(self, sealed: Any) -> ShardLocation:
-        """Publish a sealed shard to IPFS. Network sees opaque bytes."""
-        shard_id = sealed.shard_id
-        existing_cid = self._cid_map.get(shard_id)
-        if existing_cid:
-            # Idempotent early-return: reflect the SAME pin state a fresh publish
-            # would (pin_by_default), not a hardcoded True. With pin_by_default=False
-            # the object was never pinned, so reporting pinned=True here would be a
-            # self-contradiction (Finding 2).
-            return ShardLocation(
-                shard_id=shard_id, cid=existing_cid, local=False,
-                pinned=self._config.pin_by_default,
-            )
+        """Publish a sealed shard to IPFS. Network sees opaque bytes.
 
+        Always sent, even if this shard was published before: sealing it again
+        gives a different copy, which only its own recipient can open.
+        """
+        shard_id = sealed.shard_id
         payload = sealed.to_json().encode("utf-8")
         cid = self._add_bytes(payload)
 
@@ -302,22 +296,17 @@ class IPFSBackend:
         self._cid_map[map_key] = cid
         self._save_cid_map()
 
-        return ShardLocation(shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default)
+        return ShardLocation(
+            shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default, kind="sealed",
+        )
 
     def publish_encrypted(self, encrypted: EncryptedShard) -> ShardLocation:
-        """Publish an encrypted shard to IPFS."""
-        shard_id = encrypted.shard_id
-        existing_cid = self._cid_map.get(f"encrypted:{shard_id}")
-        if existing_cid:
-            # Idempotent early-return: reflect the SAME pin state a fresh publish
-            # would (pin_by_default), not a hardcoded True. With pin_by_default=False
-            # the object was never pinned, so reporting pinned=True here would be a
-            # self-contradiction (Finding 2).
-            return ShardLocation(
-                shard_id=shard_id, cid=existing_cid, local=False,
-                pinned=self._config.pin_by_default,
-            )
+        """Publish an encrypted shard to IPFS.
 
+        Always sent, even if this shard was published before: under another key
+        it is a different copy, and the holder of that key needs this one.
+        """
+        shard_id = encrypted.shard_id
         payload = encrypted.to_json().encode("utf-8")
         cid = self._add_bytes(payload)
 
@@ -328,7 +317,9 @@ class IPFSBackend:
         self._cid_map[map_key] = cid
         self._save_cid_map()
 
-        return ShardLocation(shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default)
+        return ShardLocation(
+            shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default, kind="encrypted",
+        )
 
     def publish_public(self, shard: MemoryShard, *, confirm_public: bool = False) -> ShardLocation:
         """Publish a PLAINTEXT shard to the PUBLIC IPFS network.
@@ -397,6 +388,9 @@ class IPFSBackend:
         data = self._cat_cid(cid)
         shard = MemoryShard.from_json(data.decode("utf-8"))
         if shard.shard_id != shard_id:
+            # A manifest named the wrong place. Forget it, so a right one can be learned.
+            del self._cid_map[shard_id]
+            self._save_cid_map()
             raise IntegrityError(
                 f"Shard ID mismatch: expected {shard_id}, got {shard.shard_id}"
             )
@@ -540,7 +534,28 @@ class IPFSBackend:
                 f"Manifest ID mismatch: payload declares {declared_id!r}, "
                 f"content addresses to {manifest.manifest_id} (CID {cid})"
             )
+        self.learn(manifest.entries)
         return manifest
+
+    def learn(self, entries: Iterable[ShardLocation]) -> None:
+        """Note where shards are, so they can be fetched here by shard_id.
+
+        :meth:`resolve_manifest` does this. Nothing is fetched, and nothing is
+        trusted: content is checked against its shard_id when it is read. A
+        plain copy that is already known is kept, since any other would hold
+        the same thing. An encrypted or sealed one is replaced, because the
+        newer copy may be under another key.
+        """
+        changed = False
+        for entry in entries:
+            if not entry.cid or entry.kind not in ("", "encrypted", "sealed"):
+                continue
+            name = f"{entry.kind}:{entry.shard_id}" if entry.kind else entry.shard_id
+            if self._cid_map.get(name) != entry.cid and (entry.kind or name not in self._cid_map):
+                self._cid_map[name] = entry.cid
+                changed = True
+        if changed:
+            self._save_cid_map()
 
     def is_available(self) -> bool:
         """Check if the Kubo node is reachable and on the correct swarm.

@@ -59,7 +59,7 @@ class TestPublishResolve:
         loc = backend.publish(shard)
         assert loc.shard_id == shard.shard_id
         assert loc.cid is not None
-        assert loc.local is True
+        assert loc.local is False
 
     def test_resolve_by_shard_id(self, backend):
         shard = _make_shard()

@@ -48,6 +48,7 @@ class ShardLocation:
     cid: str | None = None  # IPFS CID (if published)
     local: bool = False     # True if in local ShardStore
     pinned: bool = False    # True if pinned on IPFS node
+    kind: str = ""          # "encrypted" or "sealed"; empty for a plain shard
 
     def to_dict(self) -> dict:
         d: dict = {"shard_id": self.shard_id}
@@ -57,6 +58,8 @@ class ShardLocation:
             d["local"] = self.local
         if self.pinned:
             d["pinned"] = self.pinned
+        if self.kind:
+            d["kind"] = self.kind
         return d
 
     @classmethod
@@ -66,6 +69,7 @@ class ShardLocation:
             cid=d.get("cid"),
             local=d.get("local", False),
             pinned=d.get("pinned", False),
+            kind=d.get("kind", ""),
         )
 
 

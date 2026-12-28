@@ -22,6 +22,8 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `TraceEmitter(concurrent=True)` works on Windows, and so do the Claude Code and Kiro recorders, which need it. `spiritwriter-kiro-hook install` still needs a POSIX shell.
 
 ### Changed
+- `IPFSBackend.resolve_manifest()` notes where each entry is, so another node can fetch the shards by ID. Before, only the node that published a shard could, and a skill delivered to someone else was "not found". `ShardLocation` has a `kind`, so encrypted and sealed copies are found as well.
+- `IPFSBackend.publish_encrypted()` and `publish_sealed()` always send. Encrypting a shard again for a second agent used to return the first agent's copy, and sealing one that was already published plain returned the plain copy.
 - Every pull request is tested on Windows too.
 - The MCP server carries its trace on after a restart on Windows as well, instead of starting a new file.
 - The Kiro recorder gives up on an input pipe that is never closed on Windows too. It used to wait there forever.
