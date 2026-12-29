@@ -22,7 +22,8 @@ getent group "$GROUP" >/dev/null || groupadd "$GROUP"
 install -d -o root -g "$GROUP" -m 0750 "$ROOT"
 for name in "$@"; do
   user="agent-$name"
-  id "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash --groups "$GROUP" "$user"
+  id "$user" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$user"
+  usermod -aG "$GROUP" "$user"
   chmod 0700 "$(getent passwd "$user" | cut -d: -f6)"
   # The 2 makes new files belong to the group.
   install -d -o "$user" -g "$GROUP" -m 2750 "$ROOT/$name"

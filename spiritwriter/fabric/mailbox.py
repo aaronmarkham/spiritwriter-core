@@ -31,6 +31,7 @@ Needs PyNaCl: ``pip install 'spiritwriter[sealed]'``. There is a command too:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -47,7 +48,7 @@ from spiritwriter.fabric.delivery import key_card, opening_key
 from spiritwriter.fabric.sealed import (
     UnsealError, generate_owner_keypair, seal_for_owner, unseal_as_owner,
 )
-from spiritwriter.fabric.shard import AtomKind, MemoryShard, ShardAtom, generate_signing_keypair
+from spiritwriter.fabric.shard import AtomKind, MemoryShard, ShardAtom, _one_line, generate_signing_keypair
 
 SCOPE = "agent:mail"
 MAX_BYTES = 16 * 1024 * 1024
@@ -61,8 +62,9 @@ class Message:
     id: str
     sender: str
     text: str
-    sent_at: str  # as the sender says
+    sent_at: str  # as the sender says, in UTC
     shards: tuple[MemoryShard, ...] = ()
+    file: str = ""  # which file it came in, as kept in the list of read ones
 
 
 @dataclass
@@ -83,6 +85,11 @@ def _name(name: str) -> str:
     if not _NAME.fullmatch(name):
         raise ValueError(f"An agent's name is lowercase letters, digits, - and _, not {name!r}")
     return name
+
+
+def _file(sender: str, path: Path) -> str:
+    """How the list of read messages names a file. Its sender chose the name, so it could hold anything."""
+    return hashlib.sha256(f"{sender}/{path.name}".encode("utf-8", "surrogateescape")).hexdigest()[:32]
 
 
 def _write(path: Path, data: bytes, mode: int) -> None:
@@ -215,16 +222,15 @@ class Mailbox:
             raise ValueError(f"The message is {len(sealed)} bytes sealed; the most is {MAX_BYTES}")
         out = self.root / self.name / "out"
         for folder in (out, out / to):
-            if not folder.is_dir():
-                folder.mkdir(exist_ok=True)
-                os.chmod(folder, 0o2750)
+            folder.mkdir(exist_ok=True)
+            os.chmod(folder, 0o2750)  # every time: a send that was cut off may have left it closed
         _write(out / to / f"{time.time_ns():020d}-{letter.shard_id[:16]}.msg", sealed, 0o640)
         return letter.shard_id
 
-    def _open(self, path: Path, sender: str, keys: dict[str, bytes]) -> Message:
+    def _open(self, path: Path, sender: str, keys: dict[str, bytes], signed_with: bytes) -> Message:
         d = json.loads(unseal_as_owner(_read(path), keys["open"]))
         letter = MemoryShard.from_json(d["letter"])
-        letter.verify(self._card(sender)[0])
+        letter.verify(signed_with)
         if letter.scope != SCOPE or letter.origin != sender:
             raise PermissionError(f"signed by {sender}, but not a message from it")
         if any(a.entity != self.name for a in letter.atoms):
@@ -234,25 +240,43 @@ class Mailbox:
         listed = [a.text for a in sorted((a for a in letter.atoms if a.key == "attached"), key=lambda a: int(a.value))]
         if [s.shard_id for s in shards] != listed:
             raise PermissionError("the attached shards are not the ones that were signed for")
-        return Message(letter.shard_id, sender, parts["message"], parts["sent"], shards)
+        # A sender can sign anything, and what it signed goes on to be printed, sorted and stored.
+        if not isinstance(parts["message"], str) or not isinstance(parts["sent"], str):
+            raise ValueError("the text and the time have to be strings")
+        sent = datetime.fromisoformat(parts["sent"]).astimezone(timezone.utc).isoformat(timespec="microseconds")
+        for s in shards:
+            s._check()
+            if not isinstance(s.scope, str) or not isinstance(s.origin, (str, type(None))) or not all(
+                    isinstance(a.text, str) for a in s.atoms):
+                raise ValueError("an attached shard has fields of the wrong type")
+        return Message(letter.shard_id, sender, parts["message"], sent, shards, _file(sender, path))
 
     def inbox(self, *, unread: bool = True, mark: bool = True) -> Inbox:
         """Messages to this agent, oldest first.
 
-        By default only new ones, which then count as read. Files that can't be
+        By default only new ones, which then count as read; ``mark=False`` leaves
+        them new. Files that can't be
         opened, or weren't written by the agent whose folder they are in, are in
         ``refused`` each time, until the sender removes them.
         """
         keys, got, seen = self._keys(), Inbox(), self._seen()
         new: set[str] = set()
         for sender in self.agents():
+            folder = self.root / sender / "out" / self.name
             try:
-                paths = sorted(p for p in (self.root / sender / "out" / self.name).iterdir() if p.suffix == ".msg")
-            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                paths = sorted(p for p in folder.iterdir() if p.suffix == ".msg")
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # it never wrote to us
+            except OSError as e:
+                got.refused.append((str(folder), str(e)))
                 continue
+            card: bytes | None = None
             for path in paths:
+                if unread and _file(sender, path) in seen:
+                    continue
                 try:
-                    message = self._open(path, sender, keys)
+                    card = card or self._card(sender)[0]
+                    message = self._open(path, sender, keys, card)
                 except FileNotFoundError:
                     continue  # removed by its sender just now
                 except ImportError:
@@ -281,8 +305,24 @@ class Mailbox:
     def mark_read(self, messages: Iterable[Message]) -> None:
         """Leave these out of :meth:`inbox` from now on."""
         seen = self._seen()
-        if new := {m.id for m in messages} - seen:
+        if new := {x for m in messages for x in (m.id, m.file) if x} - seen:
             _write(self.home / f"{self.name}.read", ("\n".join(sorted(seen | new)) + "\n").encode(), 0o600)
+
+    def vouched(self, shard: MemoryShard, sender: str) -> tuple[bytes | None, str]:
+        """Whether an attached shard is what it says it is: a key that signed it, if any, and what is wrong, or "".
+
+        The sender signed the list of what it attached, so it answers for shards that say they are its
+        own. One that says it is from somebody else needs that agent's signature. One that says nothing
+        about who made it is only content, and can't be a statement about another shard.
+        """
+        if shard.origin is None:
+            return None, "a statement about another shard, and nobody's" if ":attest:" in shard.scope else ""
+        try:
+            key = self._card(shard.origin)[0]
+            shard.verify(key)
+            return key, ""
+        except Exception:  # no card, no signature, or not theirs
+            return None, "" if shard.origin == sender else f"says it is from {shard.origin}, who didn't sign it"
 
     def prune(self, days: float) -> int:
         """Delete messages this agent sent more than ``days`` ago, read or not. Returns how many."""
@@ -305,7 +345,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--shard", action="append", default=[], type=Path, help="attach a shard's JSON file")
     i = do.add_parser("inbox", help="print new messages; prints nothing if there are none")
     i.add_argument("--all", action="store_true", help="include those already read")
-    i.add_argument("--save", type=Path, help="store attached shards in the shard store at this folder")
+    i.add_argument("--peek", action="store_true", help="leave them unread")
+    i.add_argument("--save", type=Path, help="store attached shards in the shard store at this folder, except those that "
+                                             "say they are from someone who didn't sign them")
     d = do.add_parser("prune", help="delete messages this agent sent")
     d.add_argument("--days", type=float, required=True, help="older than this")
     a = p.parse_args(argv)
@@ -334,15 +376,19 @@ def main(argv: list[str] | None = None) -> int:
             for m in got:
                 print(f"--- Message from {m.sender}, {m.sent_at[:19]}Z")
                 # Marked line by line, so that a message can't contain what looks like another one.
-                print("\n".join("| " + line for line in m.text.splitlines()) or "| ")
+                print("\n".join("| " + _one_line(line) for line in m.text.splitlines()) or "| ")
                 for s in m.shards:
-                    if store:
-                        store.put(s)
-                    print(f"[shard {s.shard_id}, scope {s.scope}{', saved' if store else ''}]")
+                    key, wrong = mail.vouched(s, m.sender)
+                    if store and not wrong:
+                        store.put(s, trusted_keys=[key] if key else None)
+                    print(_one_line(f"[shard {s.shard_id}, scope {s.scope}, from {s.origin or 'nobody in particular'}"
+                                    f"{', signed' if key else ''}{', saved' if store and not wrong else ''}"
+                                    f"{', NOT TO BE TRUSTED: ' + wrong if wrong else ''}]"))
             for path, why in got.refused:
-                print(f"Refused {path}: {why}", file=sys.stderr)
+                print(_one_line(f"Refused {path}: {why}"), file=sys.stderr)
             sys.stdout.flush()
-            mail.mark_read(got)  # only once it has been printed
+            if not a.peek:
+                mail.mark_read(got)  # only once it has been printed
     except (OSError, ValueError, LookupError, ImportError) as e:
         print(f"spiritwriter-mail: {e}", file=sys.stderr)
         return 1

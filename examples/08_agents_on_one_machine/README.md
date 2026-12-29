@@ -31,6 +31,7 @@ sudo -iu agent-builder tmux new -As builder
 ```bash
 export SPIRITWRITER_MAIL_NAME=builder            # in ~/.bashrc of agent-builder
 spiritwriter-mail send tester "Build 41 is ready" --shard notes.json
+spiritwriter-mail inbox --peek                   # look, and leave them unread
 spiritwriter-mail inbox --save ~/shards          # new messages, and store what is attached
 spiritwriter-mail who
 ```
