@@ -32,6 +32,7 @@ pip install spiritwriter                # core
 pip install "spiritwriter[sealed]"      # + NaCl sealed boxes (zero-knowledge)
 pip install "spiritwriter[network]"     # + IPFS backend
 pip install "spiritwriter[s3]"          # + S3 backend
+pip install "spiritwriter[mcp]"         # + MCP server (Python 3.10+)
 ```
 
 Python 3.9+, or 3.10+ for the MCP server. To work on it: `pip install -e ".[dev,sealed,network,pdf,mcp]"`.
@@ -114,7 +115,7 @@ assert not verify_chain(events)
 
 Someone who controls the file could still rewrite the whole chain, or cut events off the end. Keep the latest hash somewhere else to catch both. Events can also be signed with Ed25519. That catches a rewrite if you check the signatures, which `verify_chain` doesn't, but never a cut.
 
-**Record your coding agents.** Hooks turn sessions into traces: the main agent, its subagents, every tool call. A prompt is kept as a hash and a length. A tool's input becomes a hash and a short summary, which can include search terms and file paths, so treat a trace as private. In Kiro, recording tool calls is off until you run `spiritwriter-kiro-hook on`, and telling subagents apart is unconfirmed.
+**Record your coding agents.** Hooks turn sessions into traces: the main agent, its subagents, every tool call. A prompt is kept as a hash and a length. A tool's input becomes a hash and a short summary, which can include search terms, file paths, web addresses and the agent's own description of a command, so treat a trace as private. In Kiro, recording tool calls is off until you run `spiritwriter-kiro-hook on`, and telling subagents apart is unconfirmed. Kiro can also store tool responses as text, if you ask for it when you install the hooks.
 
 | | Command | Setup |
 |---|---|---|
