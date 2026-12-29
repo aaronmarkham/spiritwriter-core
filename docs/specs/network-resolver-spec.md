@@ -56,6 +56,7 @@ class ShardLocation:
     cid: str | None                  # IPFS CID (if published)
     local: bool                      # True if in local ShardStore
     pinned: bool                     # True if pinned on IPFS node
+    kind: str                        # "encrypted" or "sealed"; empty for a plain shard
 ```
 
 ### Manifest

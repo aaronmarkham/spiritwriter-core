@@ -48,6 +48,7 @@ class ShardLocation:
     cid: str | None = None  # IPFS CID (if published)
     local: bool = False     # True if in local ShardStore
     pinned: bool = False    # True if pinned on IPFS node
+    kind: str = ""          # "encrypted" or "sealed"; empty for a plain shard
 
     def to_dict(self) -> dict:
         d: dict = {"shard_id": self.shard_id}
@@ -57,6 +58,8 @@ class ShardLocation:
             d["local"] = self.local
         if self.pinned:
             d["pinned"] = self.pinned
+        if self.kind:
+            d["kind"] = self.kind
         return d
 
     @classmethod
@@ -66,6 +69,7 @@ class ShardLocation:
             cid=d.get("cid"),
             local=d.get("local", False),
             pinned=d.get("pinned", False),
+            kind=d.get("kind", ""),
         )
 
 
@@ -88,10 +92,12 @@ class ShardManifest:
     @property
     def manifest_id(self) -> str:
         """Content address of this manifest."""
+        # Without "kind": readers from before it existed drop it, and would get another address.
+        entries = [{k: v for k, v in e.to_dict().items() if k != "kind"} for e in self.entries]
         payload = json.dumps(
             {
                 "scope": self.scope,
-                "entries": [e.to_dict() for e in self.entries],
+                "entries": entries,
                 "publisher_id": self.publisher_id,
             },
             sort_keys=True,

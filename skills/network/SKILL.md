@@ -95,7 +95,7 @@ loc = backend.publish_public(shard, confirm_public=True)
 ### Resolve a shard
 
 ```python
-# By shard_id (looks up CID in local cid_map.json)
+# By shard_id (looks up the CID in what this node published, or read in a manifest)
 shard = backend.resolve(shard_id)
 
 # By CID (raw bytes, caller deserializes)

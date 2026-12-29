@@ -584,7 +584,7 @@ class NetworkResolver(Protocol):
 
 ### Data Classes
 
-- `ShardLocation(shard_id, cid=None, local=False, pinned=False)` — Where a shard can be found
+- `ShardLocation(shard_id, cid=None, local=False, pinned=False, kind="")` — Where a shard can be found. `kind` is `"encrypted"` or `"sealed"` for such a copy
 - `ShardManifest(scope, entries: list[ShardLocation], published_at, publisher_id)` — Published index of shard locations; `manifest_id` is the content address
 
 ### Errors

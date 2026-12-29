@@ -69,7 +69,7 @@ loc = backend.publish(shard)
 print(f"{loc.shard_id[:16]}... -> CID {loc.cid}")
 ```
 
-`publish()` returns a `ShardLocation` (`shard_id`, `cid`, `local`, `pinned`). The CID lands in `cid_map.json` next to the shard files; subsequent `publish()` calls for the same shard are idempotent.
+`publish()` returns a `ShardLocation` (`shard_id`, `cid`, `local`, `pinned`). The CID lands in `cid_map.json` next to the shard files; subsequent `publish()` calls for the same shard are idempotent. `publish_encrypted()` and `publish_sealed()` always send, because each one is made for a particular key.
 
 On a different machine in the same private swarm:
 
@@ -142,6 +142,8 @@ for entry in manifest.entries:
     shard = store.get(entry.shard_id)   # L1 miss -> L2 fetch via the cid_map
     print(f"  {shard.shard_id[:16]}... [{shard.scope}] {len(shard.atoms)} atoms")
 ```
+
+`resolve_manifest()` notes where each entry is in `cid_learned.json`, so the shards can then be fetched by ID, encrypted and sealed ones included. These places are kept apart from what this node published, and nothing in them is trusted: content is checked against its shard ID when it is read. If several copies are known, made for different keys, the store tries them until one opens. A manifest never changes, so news, such as a withdrawal, comes in a new manifest, and you have to send its CID.
 
 Manifests are themselves content-addressed (`manifest.manifest_id` is a SHA-256 hash of scope + entries + publisher_id), so an agent that re-publishes the same set produces the same manifest CID — same dedup story as shards. `entries` is plain `ShardLocation` objects; you can hand-build a manifest from arbitrary IDs without scanning a store.
 
@@ -245,6 +247,8 @@ backend.unpin(loc.cid)    # returns True if unpinned
 `publish()` does not auto-pin. Pin explicitly when you want a node to remain a long-term host of the content; unpin when the content can be reclaimed.
 
 ## Testing
+
+`tests/test_ipfs_two_nodes.py` delivers a skill from one node to another. It uses stand-ins, or two real nodes if you give it their addresses. The top of the file says how.
 
 Unit tests don't need a live Kubo instance — they exercise the CID map, manifest serialization, swarm config parsing, and `ShardStore` fallback through a mock resolver:
 
