@@ -24,7 +24,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, TypeVar
+from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 from cryptography.exceptions import InvalidSignature
 
@@ -990,7 +990,39 @@ class ShardStore:
         encrypted = self.get_encrypted(shard_id)
         if encrypted is None:
             raise KeyError(f"Encrypted shard {shard_id} not found")
-        return decrypt_shard(encrypted, key)
+        return self._opened("encrypted", encrypted, lambda copy: decrypt_shard(copy, key), DecryptionError)
+
+    def _opened(self, kind: str, copy: Any, opens: Callable[[Any], MemoryShard],
+                errors: type[Exception] | tuple[type[Exception], ...]) -> MemoryShard:
+        """Open a copy, or if that fails, another one that the network has.
+
+        The one here may be bad, or have been made for somebody else's key. The copy that opens
+        takes its place, and if none does, the first error is raised.
+        """
+        try:
+            return opens(copy)
+        except errors:
+            if not self._resolver:
+                raise
+            for other in self._elsewhere(kind, copy.shard_id):
+                if other.to_dict() == copy.to_dict():
+                    continue
+                try:
+                    shard = opens(other)
+                except errors:
+                    continue
+                path = self._sealed_path if kind == "sealed" else self._encrypted_path
+                _atomic_write_text(path(copy.shard_id), other.to_json())
+                self._index_add([(other.scope, copy.shard_id)])
+                return shard
+            raise
+
+    def _elsewhere(self, kind: str, shard_id: str) -> Iterable[Any]:
+        """The copies the resolver knows of. Not every kind of resolver can have more than one."""
+        if hasattr(self._resolver, "copies"):
+            return self._resolver.copies(kind, shard_id)
+        one = getattr(self._resolver, f"resolve_{kind}")(shard_id)
+        return [] if one is None else [one]
 
     # === Entitlement-Aware Hydration ===
 
@@ -1037,17 +1069,7 @@ class ShardStore:
                 raise PermissionError(f"Token not entitled to scope '{copy.scope}' (shard {shard_id})")
             return self._entitled(token, shard_id, copy.scope, decrypt_shard(copy, get_shard_key(token, shard_id)), keys)
 
-        try:
-            return opened(encrypted)
-        except (PermissionError, DecryptionError):
-            # The copy here may be a bad one that was fetched and kept, so ask again.
-            fresh = self._resolver.resolve_encrypted(shard_id) if self._resolver else None
-            if fresh is None or fresh.to_dict() == encrypted.to_dict():
-                raise
-            shard = opened(fresh)
-            _atomic_write_text(self._encrypted_path(shard_id), fresh.to_json())
-            self._index_add([(fresh.scope, shard_id)])
-            return shard
+        return self._opened("encrypted", encrypted, opened, (PermissionError, DecryptionError))
 
     def _entitled(
         self, token: EntitlementToken, shard_id: str, scope: str, shard: MemoryShard, keys: list[bytes] | None,
@@ -1178,7 +1200,7 @@ class ShardStore:
         sealed = self.get_sealed(shard_id)
         if sealed is None:
             raise KeyError(f"Sealed shard {shard_id} not found")
-        return unseal_shard(sealed, owner_private_key)
+        return self._opened("sealed", sealed, lambda copy: unseal_shard(copy, owner_private_key), UnsealError)
 
     def stats(self) -> dict:
         """Summary statistics."""

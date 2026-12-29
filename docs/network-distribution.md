@@ -143,7 +143,7 @@ for entry in manifest.entries:
     print(f"  {shard.shard_id[:16]}... [{shard.scope}] {len(shard.atoms)} atoms")
 ```
 
-`resolve_manifest()` notes where each entry is in this node's own `cid_map.json`, so the shards can then be fetched by ID, encrypted and sealed ones included. That note isn't trusted: content is checked against its shard ID when it is read. A manifest never changes, so news, such as a withdrawal, comes in a new manifest, and you have to send its CID.
+`resolve_manifest()` notes where each entry is in `cid_learned.json`, so the shards can then be fetched by ID, encrypted and sealed ones included. These places are kept apart from what this node published, and nothing in them is trusted: content is checked against its shard ID when it is read. If several copies are known, made for different keys, the store tries them until one opens. A manifest never changes, so news, such as a withdrawal, comes in a new manifest, and you have to send its CID.
 
 Manifests are themselves content-addressed (`manifest.manifest_id` is a SHA-256 hash of scope + entries + publisher_id), so an agent that re-publishes the same set produces the same manifest CID — same dedup story as shards. `entries` is plain `ShardLocation` objects; you can hand-build a manifest from arbitrary IDs without scanning a store.
 

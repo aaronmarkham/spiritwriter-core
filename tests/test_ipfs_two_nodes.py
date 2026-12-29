@@ -23,7 +23,7 @@ pytest.importorskip("requests")
 pytest.importorskip("nacl")
 
 from spiritwriter.fabric import (  # noqa: E402
-    Capability, MemoryShard, ShardAtom, ShardManifest, ShardStore, create_entitlement, encrypt_shard,
+    Capability, DecryptionError, MemoryShard, ShardAtom, ShardLocation, ShardManifest, ShardStore, create_entitlement, encrypt_shard,
     generate_job_key, generate_signing_keypair, key_card, open_token, seal_token,
 )
 from spiritwriter.fabric.backends.ipfs import IPFSBackend, IPFSConfig  # noqa: E402
@@ -232,3 +232,92 @@ def test_a_pinned_copy_outlives_the_author(sides, nodes):
     assert "Restart one worker" in receive(agent, author, manifest, sealed)
     with pytest.raises(NetworkUnavailable):
         receive(agent, author, late, late_sealed)
+
+
+def tell(author, agent, *places, scope="s"):
+    """The agent reads a manifest from the author with these places in it."""
+    return agent.net.resolve_manifest(author.net.publish_manifest(ShardManifest(scope=scope, entries=list(places))))
+
+
+def test_reading_a_manifest_does_not_stop_us_publishing(sides, nodes):
+    author, agent = sides
+    shard = skill("Mine")
+    wrong = author.net.publish(skill("Something else"))
+    tell(author, agent, ShardLocation(shard.shard_id, wrong.cid))
+    mine = agent.net.publish(shard)
+    assert mine.cid != wrong.cid and agent.net.get_cid(shard.shard_id) == mine.cid
+    assert agent.net.resolve(shard.shard_id).shard_id == shard.shard_id
+    if nodes[1]:
+        assert mine.cid in nodes[1][1].pins
+
+
+@pytest.mark.parametrize("bad", ["unreachable", "not a shard", "encrypted, but not said to be"])
+def test_a_bad_place_does_not_hide_a_good_one(sides, bad):
+    author, agent = sides
+    shard = skill("Mine")
+    cid = {"unreachable": "Qm" + "0" * 44, "not a shard": author.net._add_bytes(b"{}"),
+           "encrypted, but not said to be": author.net.publish_encrypted(encrypt_shard(shard, generate_job_key())).cid}[bad]
+    good = author.net.publish(shard)
+    for places in ([good], [ShardLocation(shard.shard_id, cid)]):      # the bad one is the newer
+        tell(author, agent, *places)
+    if bad == "unreachable" and all(REAL):
+        pytest.skip("a real node looks for it until the time is up")
+    assert agent.net.resolve(shard.shard_id).shard_id == shard.shard_id
+
+
+@pytest.mark.parametrize("kind", ["encrypted", "sealed"])
+def test_the_copy_that_opens_is_found_among_several(sides, kind):
+    """Copies for other keys, an old manifest read again, and a copy of our own."""
+    author, agent = sides
+    shard, keys = skill("Restart one worker at a time"), [generate_job_key() for _ in range(3)]
+    boxes = [agent.box, generate_owner_keypair(), generate_owner_keypair()]
+
+    def publish(side, n):
+        if kind == "encrypted":
+            return side.net.publish_encrypted(encrypt_shard(shard, keys[n]))
+        return side.net.publish_sealed(seal_shard(shard, boxes[n].public_key))
+    ours = publish(author, 0)
+    tell(author, agent, ours)
+    tell(author, agent, publish(author, 1), ShardLocation(shard.shard_id, "Qmjunk", kind=kind), scope="later")
+    publish(agent, 2)
+    for _ in range(2):      # the second time from the store, where the copy that opened now is
+        got = agent.store.decrypt_and_get(shard.shard_id, keys[0]) if kind == "encrypted" else \
+            agent.store.unseal_and_get(shard.shard_id, agent.box.private_key)
+        assert got.shard_id == shard.shard_id
+        agent.store._resolver = None
+    with pytest.raises((DecryptionError, UnsealError)):
+        agent.store.decrypt_and_get(shard.shard_id, generate_job_key()) if kind == "encrypted" else \
+            agent.store.unseal_and_get(shard.shard_id, generate_owner_keypair().private_key)
+
+
+def test_a_manifest_can_only_say_where_shards_are(sides):
+    author, agent = sides
+    real = skill("Mine")
+    odd = [ShardLocation(f"public:{real.shard_id}", "Qmtheirs"), ShardLocation(f"manifest:{real.shard_id}", "Qmtheirs"),
+           ShardLocation("../../x", "Qmtheirs"), ShardLocation(real.shard_id, "Qm&arg=x"), ShardLocation(real.shard_id, ["Qm"]),
+           ShardLocation(real.shard_id, "Qmtheirs", kind="public"), ShardLocation(5, "Qmtheirs")]
+    agent.net.learn(odd)
+    assert agent.net._learned == {}
+    assert agent.net.publish_public(real, confirm_public=True).cid != "Qmtheirs"
+
+
+def test_readers_from_before_there_were_kinds_get_the_same_address():
+    entries = [ShardLocation("0" * 64, "Qma", kind="encrypted"), ShardLocation("1" * 64, "Qmb")]
+    d = ShardManifest(scope="s", entries=entries, publisher_id="p").to_dict()
+    # What an older version does: it doesn't know "kind", and works the address out from the rest.
+    for e in d["entries"]:
+        e.pop("kind", None)
+    assert ShardManifest.from_dict(d).manifest_id == d["manifest_id"]
+
+
+def test_two_processes_keep_each_others_places(tmp_path, nodes):
+    a, b = Side(tmp_path / "shared", nodes[0][0]), Side(tmp_path / "shared", nodes[0][0])   # both opened before either writes
+    shards = [skill(str(n)) for n in range(20)]
+    threads = [threading.Thread(target=lambda s=side, part=part: [s.net.publish(x) for x in part])
+               for side, part in ((a, shards[::2]), (b, shards[1::2]))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    fresh = Side(tmp_path / "shared", nodes[0][0])
+    assert all(fresh.net.get_cid(s.shard_id) for s in shards)

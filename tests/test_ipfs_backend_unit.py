@@ -162,7 +162,7 @@ class TestIdempotentReturnPinState:
     def test_idempotent_republish_encrypted_pinned_false(self, backend):
         encrypted = encrypt_shard(_make_shard("pin-enc"), generate_job_key())
         backend.publish_encrypted(encrypted)
-        loc = backend.publish_encrypted(encrypted)  # cid_map hit
+        loc = backend.publish_encrypted(encrypted)  # sent again
         assert loc.pinned is False
 
     def test_idempotent_republish_public_pinned_false(self, backend, kubo):

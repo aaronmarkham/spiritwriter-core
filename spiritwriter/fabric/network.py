@@ -92,10 +92,12 @@ class ShardManifest:
     @property
     def manifest_id(self) -> str:
         """Content address of this manifest."""
+        # Without "kind": readers from before it existed drop it, and would get another address.
+        entries = [{k: v for k, v in e.to_dict().items() if k != "kind"} for e in self.entries]
         payload = json.dumps(
             {
                 "scope": self.scope,
-                "entries": [e.to_dict() for e in self.entries],
+                "entries": entries,
                 "publisher_id": self.publisher_id,
             },
             sort_keys=True,

@@ -16,7 +16,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-from collections.abc import Iterable
+import re
+import threading
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +29,7 @@ try:
 except ImportError:
     HAS_REQUESTS = False
 
+from spiritwriter.fabric._filelock import exclusive
 from spiritwriter.fabric.crypto import EncryptedShard
 from spiritwriter.fabric.network import (
     IntegrityError,
@@ -48,6 +51,11 @@ try:
     register_keys({IPFS_SWARM_KEY_NAME: "IPFS private swarm key (hex-encoded 32 bytes)"})
 except ImportError:
     pass  # secrets module not available — swarm key must come from env
+
+
+_SHARD_ID = re.compile(r"[0-9a-f]{64}")
+_CID = re.compile(r"[A-Za-z0-9]{1,200}")
+_KEEP = 8  # places remembered per shard, from other people's manifests
 
 
 def _require_requests() -> None:
@@ -94,7 +102,9 @@ class IPFSBackend:
     """NetworkResolver implementation using Kubo's HTTP API.
 
     Publishes shards to IPFS and resolves them by CID.
-    Maintains a local cid_map.json mapping shard_id -> CID.
+    Maintains a local cid_map.json mapping shard_id -> CID, for what this node
+    published, and cid_learned.json for where other people's manifests say
+    shards are.
 
     By default, validates that the Kubo node is on a private swarm
     (swarm key from spiritwriter secrets). Set require_private_swarm=False
@@ -107,26 +117,53 @@ class IPFSBackend:
         self._config = config or IPFSConfig()
         self._store_root = Path(store_root)
         self._cid_map_path = self._store_root / "cid_map.json"
-        self._cid_map: dict[str, str] = self._load_cid_map()
+        self._learned_path = self._store_root / "cid_learned.json"
+        self._guard = threading.Lock()
+        self._cid_map: dict[str, str] = self._load(self._cid_map_path)
+        self._learned: dict[str, list[str]] = self._load(self._learned_path)
         self._swarm_verified = False
 
     # === CID Map Persistence ===
 
-    def _load_cid_map(self) -> dict[str, str]:
-        if self._cid_map_path.exists():
-            return json.loads(self._cid_map_path.read_text(encoding="utf-8"))
-        return {}
+    @staticmethod
+    def _load(path: Path) -> dict[str, Any]:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
-    def _save_cid_map(self) -> None:
-        self._cid_map_path.parent.mkdir(parents=True, exist_ok=True)
-        self._cid_map_path.write_text(
-            json.dumps(self._cid_map, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+    def _update(self, path: Path, change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Change one of the two files, starting from what is in it now: other processes write it too."""
+        from spiritwriter.fabric.store import _atomic_write_text
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with self._guard, open(path.with_name(path.name + ".lock"), "a+b") as f, exclusive(f.fileno(), at=0):
+            now = self._load(path)
+            was = json.dumps(now)
+            change(now)
+            if json.dumps(now) != was:
+                _atomic_write_text(path, json.dumps(now, indent=2, ensure_ascii=False))
+        return now
+
+    def _published(self, name: str, cid: str) -> None:
+        self._cid_map = self._update(self._cid_map_path, lambda m: m.update({name: cid}))
+
+    def _forget(self, name: str, cid: str) -> None:
+        def change(m: dict[str, list[str]]) -> None:
+            m[name] = [c for c in m.get(name, []) if c != cid]
+            if not m[name]:
+                del m[name]
+        self._learned = self._update(self._learned_path, change)
 
     def get_cid(self, shard_id: str) -> str | None:
-        """Look up a known CID for a shard_id."""
-        return self._cid_map.get(shard_id)
+        """Look up a known CID for a shard_id: this node's own, or else the last one a manifest named."""
+        return next(iter(self._places(shard_id)), None)
+
+    def _places(self, name: str) -> list[str]:
+        """Where a copy may be, best first.
+
+        A plain shard is the same everywhere, so our own copy is best. An encrypted or sealed one is
+        made for one key, and the newest delivery is the likeliest to be for ours.
+        """
+        own = [self._cid_map[name]] if name in self._cid_map else []
+        learned = self._learned.get(name, [])
+        return list(dict.fromkeys(learned + own if ":" in name else own + learned))
 
     # === Swarm Verification ===
 
@@ -268,8 +305,7 @@ class IPFSBackend:
         if self._config.pin_by_default:
             self.pin(cid)
 
-        self._cid_map[shard_id] = cid
-        self._save_cid_map()
+        self._published(shard_id, cid)
 
         # local=False: an IPFS object is REMOTE (an L2 store). ShardLocation.local
         # is documented in network.py as "True if in local ShardStore", so a
@@ -293,8 +329,7 @@ class IPFSBackend:
 
         # Use a prefixed key so sealed and plaintext don't collide
         map_key = f"sealed:{shard_id}"
-        self._cid_map[map_key] = cid
-        self._save_cid_map()
+        self._published(map_key, cid)
 
         return ShardLocation(
             shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default, kind="sealed",
@@ -314,8 +349,7 @@ class IPFSBackend:
             self.pin(cid)
 
         map_key = f"encrypted:{shard_id}"
-        self._cid_map[map_key] = cid
-        self._save_cid_map()
+        self._published(map_key, cid)
 
         return ShardLocation(
             shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default, kind="encrypted",
@@ -363,8 +397,7 @@ class IPFSBackend:
             except (NetworkUnavailable, NetworkTimeout):
                 pass
 
-        self._cid_map[f"public:{shard_id}"] = cid
-        self._save_cid_map()
+        self._published(f"public:{shard_id}", cid)
 
         logger.warning("Shard %s published to PUBLIC IPFS (CID: %s)", shard_id[:16], cid)
         return ShardLocation(shard_id=shard_id, cid=cid, local=False, pinned=self._config.pin_by_default)
@@ -372,29 +405,48 @@ class IPFSBackend:
     def resolve(self, shard_id: str) -> MemoryShard | None:
         """Fetch a plaintext shard from IPFS by shard_id. None only if absent.
 
-        "Not found" on the Kubo path is a *cid_map miss*: the local index maps
-        every shard_id this node published to its CID, so an unknown shard_id
-        was genuinely never published -> None. That miss is the IPFS analog of
+        "Not found" on the Kubo path is a *cid_map miss*: neither this node
+        nor a manifest it read has said where the shard is -> None. That miss is the IPFS analog of
         s3's NoSuchKey. Everything past it is a real fetch: a transport/timeout/
         unreachable failure from ``_cat_cid`` (NetworkUnavailable/NetworkTimeout)
         must PROPAGATE, never be swallowed into None -- otherwise a node-down or
         timeout reads as "shard absent" and a caller of ShardStore.get() silently
         proceeds as if the data is gone. Matches the s3 backend's posture.
         """
-        cid = self._cid_map.get(shard_id)
-        if not cid:
-            return None
+        return next(self.copies("", shard_id), None)
 
-        data = self._cat_cid(cid)
-        shard = MemoryShard.from_json(data.decode("utf-8"))
-        if shard.shard_id != shard_id:
-            # A manifest named the wrong place. Forget it, so a right one can be learned.
-            del self._cid_map[shard_id]
-            self._save_cid_map()
-            raise IntegrityError(
-                f"Shard ID mismatch: expected {shard_id}, got {shard.shard_id}"
-            )
-        return shard
+    def copies(self, kind: str, shard_id: str) -> Iterator[Any]:
+        """Every copy of a shard that can be fetched: ``kind`` is "", "encrypted" or "sealed".
+
+        Several people may have sent the same shard, each under another key, so whoever holds a key
+        tries them in turn. A place that holds something else is forgotten. If no copy could be had
+        this raises why, and yields nothing only if no place is known.
+        """
+        if kind == "sealed":
+            from spiritwriter.fabric.sealed import SealedShard as Kind
+        else:
+            Kind = EncryptedShard if kind else MemoryShard
+        name = f"{kind}:{shard_id}" if kind else shard_id
+        found, problem = False, None
+        for cid in self._places(name):
+            try:
+                data = self._cat_cid(cid)
+            except (NetworkUnavailable, NetworkTimeout) as e:
+                problem = problem or e
+                continue
+            try:
+                copy = Kind.from_json(data.decode("utf-8"))
+                got = copy.shard_id
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                copy, got = None, f"something that isn't one ({type(e).__name__})"
+            if got != shard_id:
+                self._forget(name, cid)
+                problem = IntegrityError(f"Shard ID mismatch: expected {shard_id}, got {got}")
+                continue
+            found = True
+            yield copy
+        if problem and not found:
+            raise problem
 
     def resolve_sealed(self, shard_id: str) -> Any:
         """Fetch a sealed shard from IPFS. None only if absent.
@@ -403,18 +455,7 @@ class IPFSBackend:
         error from ``_cat_cid`` PROPAGATES rather than reading as absent. See
         :meth:`resolve` for the rationale.
         """
-        cid = self._cid_map.get(f"sealed:{shard_id}")
-        if not cid:
-            return None
-
-        data = self._cat_cid(cid)
-        from spiritwriter.fabric.sealed import SealedShard
-        sealed = SealedShard.from_json(data.decode("utf-8"))
-        if sealed.shard_id != shard_id:
-            raise IntegrityError(
-                f"Sealed shard ID mismatch: expected {shard_id}, got {sealed.shard_id}"
-            )
-        return sealed
+        return next(self.copies("sealed", shard_id), None)
 
     def resolve_encrypted(self, shard_id: str) -> EncryptedShard | None:
         """Fetch an encrypted shard from IPFS. None only if absent.
@@ -423,17 +464,7 @@ class IPFSBackend:
         error from ``_cat_cid`` PROPAGATES rather than reading as absent. See
         :meth:`resolve` for the rationale.
         """
-        cid = self._cid_map.get(f"encrypted:{shard_id}")
-        if not cid:
-            return None
-
-        data = self._cat_cid(cid)
-        encrypted = EncryptedShard.from_json(data.decode("utf-8"))
-        if encrypted.shard_id != shard_id:
-            raise IntegrityError(
-                f"Encrypted shard ID mismatch: expected {shard_id}, got {encrypted.shard_id}"
-            )
-        return encrypted
+        return next(self.copies("encrypted", shard_id), None)
 
     def resolve_by_cid(self, cid: str) -> bytes:
         """Fetch raw bytes by CID. Caller handles deserialization."""
@@ -464,8 +495,7 @@ class IPFSBackend:
             self.pin(cid)
 
         # Store manifest CID for lookup
-        self._cid_map[f"manifest:{manifest.manifest_id}"] = cid
-        self._save_cid_map()
+        self._published(f"manifest:{manifest.manifest_id}", cid)
 
         return cid
 
@@ -541,21 +571,22 @@ class IPFSBackend:
         """Note where shards are, so they can be fetched here by shard_id.
 
         :meth:`resolve_manifest` does this. Nothing is fetched, and nothing is
-        trusted: content is checked against its shard_id when it is read. A
-        plain copy that is already known is kept, since any other would hold
-        the same thing. An encrypted or sealed one is replaced, because the
-        newer copy may be under another key.
+        trusted: content is checked against its shard_id when it is read. These
+        places are kept apart from what this node published, and add to what is
+        known. They never replace it, so a wrong one costs a fetch and no more.
         """
-        changed = False
+        new = []
         for entry in entries:
-            if not entry.cid or entry.kind not in ("", "encrypted", "sealed"):
+            if entry.kind not in ("", "encrypted", "sealed") or not isinstance(entry.shard_id, str) or not isinstance(entry.cid, str):
                 continue
-            name = f"{entry.kind}:{entry.shard_id}" if entry.kind else entry.shard_id
-            if self._cid_map.get(name) != entry.cid and (entry.kind or name not in self._cid_map):
-                self._cid_map[name] = entry.cid
-                changed = True
-        if changed:
-            self._save_cid_map()
+            if _SHARD_ID.fullmatch(entry.shard_id) and _CID.fullmatch(entry.cid):
+                new.append((f"{entry.kind}:{entry.shard_id}" if entry.kind else entry.shard_id, entry.cid))
+
+        def change(m: dict[str, list[str]]) -> None:
+            for name, cid in new:
+                m[name] = [cid, *(c for c in m.get(name, []) if c != cid)][:_KEEP]
+        if new:
+            self._learned = self._update(self._learned_path, change)
 
     def is_available(self) -> bool:
         """Check if the Kubo node is reachable and on the correct swarm.
