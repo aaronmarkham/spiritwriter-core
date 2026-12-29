@@ -244,7 +244,7 @@ token = open_token(sealed, box.private_key)
 
 `seal_token` refuses a card that isn't signed by the key you name, so nobody can pass off their own opening key as the builder's. Sealing is anonymous. `token.verify()` shows who granted the scopes and capabilities, but it doesn't cover `shard_keys`, so it says nothing about the shards: pass `trusted_keys` when you read them. A card has no end date. When an agent changes its opening key it withdraws the old card with `store.attest(card, agent, status="ended", private_key=...)`, and `seal_token(..., store=store)` then refuses it. An agent that has opened a token can still pass on what it read.
 
-[`examples/07_deliver_a_skill`](../examples/07_deliver_a_skill/) runs the whole path.
+[`examples/07_deliver_a_skill`](../examples/07_deliver_a_skill/) runs the whole path. For agents that share one machine, [`examples/08_agents_on_one_machine`](../examples/08_agents_on_one_machine/) is simpler.
 
 ## Threat Model
 
