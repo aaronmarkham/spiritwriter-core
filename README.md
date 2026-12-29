@@ -4,7 +4,7 @@
 
 spiritwriter is a Python library that keeps the proof with the data. You already trust Git to name a commit without asking a server, and this does the same for facts, permissions and history. Whoever holds the files can check them: offline, years later, with no account and no service to call.
 
-It can show who signed something, and whether it has changed since. It can't show whether they were right.
+If something is signed, and you already trust the key, it can show who signed it and whether it has changed since. Without a signature, a name is only a name. It can't show whether anyone was right.
 
 ---
 
@@ -14,10 +14,10 @@ Look through a few of your services. Some of these are probably in there, each o
 
 | What you wrote | Where it goes wrong | What this does instead |
 |---|---|---|
-| A function that tidies records before comparing them | Two services tidy them differently, so one customer ends up with two IDs | [One canonical form](#is-this-the-same-thing) gives everyone the same ID |
-| A run ID and a table of log rows | Anyone who can write to the table can change what happened | [Each step is chained](#what-happened) to the last, so an edit shows |
-| A token that says what a job may do | Whoever receives it has to call you to check it, and can't safely pass on half of it | [The proof travels with the token](#who-was-allowed-to-do-it), and each handoff can only narrow it |
-| A bucket or folder keyed by hash | You build it again for the next project, with a different layout | [One store](#what-did-we-learn), on disk or in S3 |
+| A function that tidies records before comparing them | Two services tidy them differently, so one customer ends up with two IDs | [One signature](#the-bear-problem) for services that normalize their records the same way |
+| A run ID and a table of log rows | Anyone who can write to the table can change what happened | [Each step is chained](#what-happened) to the last. Keep the latest hash somewhere else, and an edit shows |
+| A token that says what a job may do | Whoever receives it has to call you to check it, and passing on part of it takes a new one from you | [A signed chain of tokens](#who-was-allowed-to-do-it) carries its own proof, and each one can allow no more than the one before |
+| A bucket or folder keyed by hash | You build it again for the next project, with a different layout | [One store](#what-did-we-learn) on disk, with S3 or IPFS to share from it |
 
 So somebody builds a platform. One service hands out the IDs, keeps the log and checks the permissions, and it works well while everyone is inside it. Then an agent turns up from outside, a vendor's or a customer's. It can't see your tables, and it has no reason to take your word for what's in them.
 
@@ -152,7 +152,7 @@ token = create_entitlement(
 print(store.hydrate_with_entitlement(token))    # all the summarizer can read
 ```
 
-An agent can pass on part of what it was given, signing with its own key. Each step can only narrow what's allowed, and anyone can check the whole chain.
+That token isn't signed, so it is only as good as the way you hand it over. Sign it with `token.sign(...)`, and with `issue_delegated` an agent can pass on part of what it was given, signing with its own key. Each step can only narrow what's allowed, and anyone who trusts the first key can check the whole chain. The budget is a limit for each token, not for all of them together.
 
 The rest is checked by whoever runs the work: `BudgetTracker` for spending, and `verify_cap_chain` and `authorize_chain` for a chain that was passed on. The store doesn't do those for you.
 
