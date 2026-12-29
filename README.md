@@ -114,7 +114,7 @@ assert not verify_chain(events)
 
 Someone who controls the file could still rewrite the whole chain, or cut events off the end. Keep the latest hash somewhere else to catch both. Events can also be signed with Ed25519. That catches a rewrite if you check the signatures, which `verify_chain` doesn't, but never a cut.
 
-**Record your coding agents.** Hooks turn sessions into traces: the main agent, its subagents, every tool call. Prompts and tool inputs are kept as hashes and short summaries, not as text. In Kiro, recording tool calls is off until you run `spiritwriter-kiro-hook on`, and telling subagents apart is unconfirmed.
+**Record your coding agents.** Hooks turn sessions into traces: the main agent, its subagents, every tool call. A prompt is kept as a hash and a length. A tool's input becomes a hash and a short summary, which can include search terms and file paths, so treat a trace as private. In Kiro, recording tool calls is off until you run `spiritwriter-kiro-hook on`, and telling subagents apart is unconfirmed.
 
 | | Command | Setup |
 |---|---|---|
