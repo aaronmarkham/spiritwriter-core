@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 
 import pytest
@@ -61,6 +62,37 @@ def test_calls_made_at_once_leave_one_unbroken_trace(tmp_path):
     events, _ = read_events_since(tmp_path / "trace.jsonl")
     assert verify_chain(events)
     assert sum(e["type"] == "mcp_result" for e in events) == 40
+
+
+def test_an_incomplete_last_line_starts_a_new_trace_file(tmp_path):
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text('{"type": "mcp_call", "run', encoding="utf-8")
+    original = trace.read_bytes()
+
+    started = subprocess.run(
+        [sys.executable, "-m", "spiritwriter_mcp.server",
+         "--store", str(tmp_path / "shards"), "--trace", str(trace)],
+        input=b"", capture_output=True, timeout=60,
+    )
+    recovered = tmp_path / "trace-recovered.jsonl"
+    assert started.returncode == 0, started.stderr.decode()
+    assert trace.read_bytes() == original
+    assert str(recovered) in started.stderr.decode()
+    events, _ = read_events_since(recovered)
+    assert verify_chain(events)
+    assert events[0]["type"] == "mcp_server_started"
+
+    again = subprocess.run(
+        [sys.executable, "-m", "spiritwriter_mcp.server",
+         "--store", str(tmp_path / "shards"), "--trace", str(trace)],
+        input=b"", capture_output=True, timeout=60,
+    )
+    assert again.returncode == 0, again.stderr.decode()
+    assert trace.read_bytes() == original
+    assert set(tmp_path.glob("trace*.jsonl")) == {trace, recovered}
+    events, _ = read_events_since(recovered)
+    assert verify_chain(events)
+    assert sum(event["type"] == "mcp_server_started" for event in events) == 2
 
 
 def test_a_restart_carries_the_trace_on(tmp_path):

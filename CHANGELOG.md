@@ -4,6 +4,11 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [Unreleased]
+
+### Fixed
+- The MCP server starts when its `--trace` file ends with an incomplete line. It leaves that file unchanged, says so on stderr, and writes the new trace beside it.
+
 ## [0.12.8] — 2026-12-27
 
 **The same content has the same address, whoever stores it, and an agent can check who wrote what it is about to act on.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
