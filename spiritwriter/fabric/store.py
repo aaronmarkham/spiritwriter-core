@@ -727,15 +727,46 @@ class ShardStore:
             standing = [r for r in earlier if r.shard_id not in replaced]
             if standing:
                 last = max(standing, key=lambda r: (r.created_at, r.shard_id))
-                if _statement(last) == _statement(record):
+                disagreeing = [r for r in standing if _statement(r) != _statement(record)]
+                if not disagreeing:
                     return last.ref
-                # In the text as well, so that going back to an earlier view
-                # is a new record and not a repeat of the old one.
-                record.atoms[0].text = f"{said}{unique}, replacing {last.shard_id}"
-                record.parent_shard_id = last.shard_id
+                # A record has one parent, so each standing record that says
+                # something else gets a replacement of its own.
+                written = last.ref
+                for old in sorted(disagreeing, key=lambda r: (r.created_at, r.shard_id)):
+                    replacement = self._attestation_record(
+                        shard_id, target.scope, origin, session, trace_ref, confidence, status, source_ref,
+                        target.decay_class, said, public_key,
+                    )
+                    replacement.atoms[0].text = (
+                        f"{replacement.atoms[0].text}, replacing {old.shard_id}"
+                    )
+                    replacement.parent_shard_id = old.shard_id
+                    if private_key is not None:
+                        replacement.sign(private_key)
+                    written = self.put(replacement)
+                return written
             if private_key is not None:
                 record.sign(private_key)
             return self.put(record)
+
+    def _attestation_record(
+        self, shard_id, scope, origin, session, trace_ref, confidence, status, source_ref,
+        decay_class, said, public_key,
+    ) -> MemoryShard:
+        unique = "" if public_key is None else f", record {uuid.uuid4().hex}"
+        return MemoryShard(
+            atoms=[ShardAtom(
+                text=said + unique, kind=AtomKind.FACT, entity=shard_id, key="holds", value="yes",
+                confidence=confidence, status=status, source_ref=source_ref,
+                qualifiers=[f"according to {origin}"],
+            )],
+            scope=f"{scope}{_ATTEST}{shard_id}",
+            origin=origin,
+            session=session,
+            trace_ref=trace_ref,
+            decay_class=decay_class,
+        )
 
     def attestations(self, shard: str | ShardRef) -> list[MemoryShard]:
         """Everyone on record in this store about a shard, for it or against it.
@@ -896,7 +927,7 @@ class ShardStore:
         TTL is measured from last_checked if set (actively polled shards
         stay alive), otherwise from created_at. An attestation stays for as
         long as the shard it is about does, and a signed one that denies or ends
-        a shard stays for good.
+        a shard stays for good. So does a signed one that replaces another.
 
         Returns count of pruned shards.
         """
@@ -912,8 +943,10 @@ class ShardStore:
 
         # Attestations last, so that what they are about is already settled.
         for shard in sorted(self.iter_all(), key=lambda s: s.scope.count(_ATTEST)):
-            if _ATTEST in shard.scope and shard.signature and any(a.status is not None for a in shard.atoms):
-                continue  # a signed withdrawal: without it, what it withdrew would load again
+            if _ATTEST in shard.scope and shard.signature and (
+                shard.parent_shard_id or any(a.status is not None for a in shard.atoms)
+            ):
+                continue  # a signed withdrawal, or the signed record that took one back
             ttl = ttls.get(shard.decay_class)
             if ttl is None:
                 continue  # permanent — never prune

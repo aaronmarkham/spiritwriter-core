@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import random
+import time
+from unittest import mock
 
 import pytest
 
@@ -258,6 +260,35 @@ def test_voices_last_as_long_as_what_they_are_about(tmp_path):
         aged(store.attest(ref, "ann"))
     assert store.prune_expired() == 2
     assert len(store.attestations(kept)) == 1 and store.attestations(gone) == []
+
+
+def test_a_withdrawal_from_two_stores_can_be_taken_back(tmp_path):
+    private, public = generate_signing_keypair()
+    skill = _fact(origin="ann")
+    skill.sign(private)
+    a, b = ShardStore(tmp_path / "a"), ShardStore(tmp_path / "b")
+    for store in (a, b):
+        store.put(skill)
+        store.attest(skill.ref, "ann", status="ended", private_key=private)
+    for record in b.attestations(skill.ref):
+        a.put(record)
+    a.attest(skill.ref, "ann", private_key=private)
+    assert a.vouched_by(skill, [public]) == public
+
+
+def test_taking_a_withdrawal_back_survives_pruning(tmp_path):
+    private, public = generate_signing_keypair()
+    store = ShardStore(tmp_path)
+    skill = _fact(origin="ann")
+    skill.sign(private)
+    store.put(skill)
+    store.attest(skill.ref, "ann", status="ended", private_key=private)
+    store.attest(skill.ref, "ann", private_key=private)
+    assert store.vouched_by(skill, [public]) == public
+    with mock.patch("time.time", return_value=time.time() + 91 * 86400):
+        store.prune_expired()
+    store.put(skill)
+    assert store.vouched_by(skill, [public]) == public
 
 
 def test_look_alikes_are_not_counted(tmp_path):
