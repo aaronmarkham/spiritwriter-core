@@ -228,7 +228,7 @@ Pick the shortest TTL that still serves the use case. Permanent isn't a default 
 
 If `last_checked` is set when an agent re-validates a shard, the TTL anchors to that timestamp instead of `created_at`. This is the keepalive pattern for actively-polled shards: they stay alive as long as something is checking them, and decay naturally once attention moves elsewhere.
 
-There's a subtlety. `last_checked` and `check_count` aren't part of the content address — mutating them doesn't change `shard_id`. And `store.put()` is no-op for existing IDs, so calling `put()` after mutation will *not* update the on-disk file. To persist a keepalive update, write the shard JSON directly to its content-addressed path:
+There's a subtlety. `last_checked` and `check_count` aren't part of the content address — mutating them doesn't change `shard_id`. Storing the same shard again sets `last_checked` on the copy already on disk, at most once a day. Changing `last_checked` or `check_count` on a shard in memory and calling `put()` does not write those fields: `put()` records the check itself. To persist a different keepalive value, write the shard JSON directly to its content-addressed path:
 
 ```python
 from datetime import datetime, timezone
@@ -236,7 +236,7 @@ from datetime import datetime, timezone
 shard.last_checked = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 shard.check_count += 1
 
-# Direct write — store.put() would be a no-op since the file already exists
+# Direct write — store.put() keeps the stored copy and only refreshes last_checked
 path = store._shard_path(shard.shard_id)
 path.write_text(shard.to_json(), encoding="utf-8")
 ```

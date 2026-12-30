@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
@@ -55,6 +56,19 @@ def _public_keys(keys: Iterable[bytes]) -> list[bytes]:
     if isinstance(keys, (bytes, str)) or not all(isinstance(k, bytes) and len(k) == 32 for k in out):
         raise TypeError("trusted_keys must be a list of 32-byte Ed25519 public keys")
     return out
+
+
+def _checked_today(stamp: str | None) -> bool:
+    """Whether ``stamp`` is a check from the last day."""
+    if not stamp:
+        return False
+    try:
+        checked = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if checked.tzinfo is None:
+        checked = checked.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - checked < timedelta(days=1)
 
 
 def _signed_by(shard: MemoryShard, key: bytes) -> bool:
@@ -450,9 +464,11 @@ class ShardStore:
     def put(self, shard: MemoryShard, *, trusted_keys: Iterable[bytes] | None = None) -> ShardRef:
         """Store a shard. Returns its ref. Idempotent (content-addressed).
 
-        The first writer's metadata stays, with one exception: a shard without
+        The first writer's metadata stays, with two exceptions. A shard without
         an ``origin`` belongs to nobody, so it takes the longer-lived
-        ``decay_class`` of the two.
+        ``decay_class`` of the two. Storing a shard that is already here counts
+        as a check: ``last_checked`` is set, at most once a day, so pruning
+        counts from that day rather than from the first ``created_at``.
 
         A signature is not in the address either, so a copy without one, or with
         a false one, would keep out the signed shard that comes later. Pass
@@ -501,19 +517,32 @@ class ShardStore:
             _atomic_write_text(path, shard.to_json())
         elif any(_signed_by(shard, k) for k in keys) and not any(_signed_by(MemoryShard.from_json(path.read_text("utf-8")), k) for k in keys):
             _atomic_write_text(path, shard.to_json())
-        elif shard.origin is None:
-            self._keep_longer(shard)
+        else:
+            self._stored_again(shard)
 
-    def _keep_longer(self, shard: MemoryShard) -> None:
-        """Raise the stored copy's decay class to that of ``shard`` if it lives longer."""
+    def _stored_again(self, shard: MemoryShard) -> None:
+        """Keep a shard that was stored again: a longer life, and a fresh check.
+
+        ``last_checked`` is not in the signature, so this is safe for a signed
+        shard too. It is written at most once a day, so a repeated ``put()``
+        does not rewrite the file every time.
+        """
         lifetimes = list(DecayClass)  # longest first
         with self._index_lock():
             try:
                 stored = self.get(shard.shard_id)
             except ValueError:  # unreadable, which get() reports to whoever wants it
                 return
-            if stored is not None and lifetimes.index(shard.decay_class) < lifetimes.index(stored.decay_class):
+            if stored is None:
+                return
+            changed = False
+            if shard.origin is None and lifetimes.index(shard.decay_class) < lifetimes.index(stored.decay_class):
                 stored.decay_class = shard.decay_class
+                changed = True
+            if not _checked_today(stored.last_checked):
+                stored.last_checked = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                changed = True
+            if changed:
                 _atomic_write_text(self._shard_path(shard.shard_id), stored.to_json())
 
     def get(self, shard_id: str) -> MemoryShard | None:
