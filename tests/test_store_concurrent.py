@@ -173,6 +173,51 @@ class TestMixedAndThreaded:
         assert store.count() == 6 * 20
         assert store.verify_index() == {"missing": [], "dangling": []}
 
+    def test_put_does_not_reindex_a_shard_deleted_before_the_index_update(self, tmp_path):
+        store = ShardStore(tmp_path)
+        shard = _shard("stored again while it is pruned")
+        store.put(shard)
+        wrote = threading.Event()
+        resume = threading.Event()
+        write = store._write
+
+        def pause_after_write(item, keys):
+            write(item, keys)
+            wrote.set()
+            assert resume.wait(5)
+
+        store._write = pause_after_write
+        errors = []
+
+        def store_again():
+            try:
+                store.put(shard)
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        def remove():
+            try:
+                assert wrote.wait(5)
+                store.delete(shard.shard_id)
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+
+        putter = threading.Thread(target=store_again)
+        deleter = threading.Thread(target=remove)
+        putter.start()
+        deleter.start()
+        assert wrote.wait(5)
+        # delete() waits for the index lock that put() holds across the write.
+        deleter.join(timeout=0.3)
+        assert deleter.is_alive()
+        resume.set()
+        putter.join(timeout=5)
+        deleter.join(timeout=5)
+        assert not errors
+        assert not putter.is_alive() and not deleter.is_alive()
+        assert not store.has(shard.shard_id)
+        assert store.verify_index() == {"missing": [], "dangling": []}
+
     def test_two_instances_same_root_do_not_deadlock(self, tmp_path):
         a, b = ShardStore(tmp_path), ShardStore(tmp_path)
         result = []
