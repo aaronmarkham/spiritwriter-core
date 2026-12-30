@@ -459,11 +459,15 @@ class ShardStore:
         ``trusted_keys`` when you take in a signed shard from elsewhere, such as
         a withdrawal: it then replaces a stored copy that none of them signed.
         """
-        self._write(shard, [] if trusted_keys is None else _public_keys(trusted_keys))
+        # delete() and prune_expired() take the index lock before they unlink.
+        # Hold it across the file check and the index update so a delete cannot
+        # remove the file in between and leave the index pointing at nothing.
+        with self._index_lock():
+            self._write(shard, [] if trusted_keys is None else _public_keys(trusted_keys))
 
-        # Always ensure it is indexed, even if the file already existed: a
-        # crash after the file write must not leave the shard unindexed.
-        self._index_add([(shard.scope, shard.shard_id)])
+            # Always ensure it is indexed, even if the file already existed: a
+            # crash after the file write must not leave the shard unindexed.
+            self._index_add([(shard.scope, shard.shard_id)])
 
         return shard.ref
 
@@ -488,7 +492,15 @@ class ShardStore:
                 refs.append(shard.ref)
         finally:
             if refs:
-                self._index_add((r.scope, r.shard_id) for r in refs)
+                # The writes above do not hold the index lock. A delete can
+                # remove a file before this update, so index only files that
+                # are still there.
+                with self._index_lock():
+                    self._index_add(
+                        (r.scope, r.shard_id)
+                        for r in refs
+                        if self._shard_path(r.shard_id).exists()
+                    )
         return refs
 
     def _write(self, shard: MemoryShard, keys: list[bytes]) -> None:

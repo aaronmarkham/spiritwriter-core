@@ -52,6 +52,22 @@ def test_what_was_written_before_an_error_is_indexed(tmp_path):
     assert len(store.by_scope("docs:a")) == 2
 
 
+def test_a_shard_deleted_before_the_index_update_is_not_listed(tmp_path, monkeypatch):
+    store = ShardStore(tmp_path)
+    item = shard(1)
+    write = store._write
+
+    def delete_after_write(stored, keys):
+        write(stored, keys)
+        store.delete(stored.shard_id)
+
+    monkeypatch.setattr(store, "_write", delete_after_write)
+    refs = store.put_many([item])
+    assert refs == [item.ref]
+    assert not store.has(item.shard_id)
+    assert store.verify_index() == {"missing": [], "dangling": []}
+
+
 def test_a_second_run_indexes_what_a_killed_one_left(tmp_path):
     store = ShardStore(tmp_path)
     store.put_many([shard(1), shard(2)])

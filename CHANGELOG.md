@@ -4,6 +4,11 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [Unreleased]
+
+### Fixed
+- `ShardStore.put()` holds the index lock while it writes the shard file and updates the index, so `delete()` or `prune_expired()` cannot remove the file in between and leave the index pointing at a shard that is gone. `put_many()` indexes only files that are still there when it updates the index.
+
 ## [0.12.8] — 2026-12-27
 
 **The same content has the same address, whoever stores it, and an agent can check who wrote what it is about to act on.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
