@@ -177,6 +177,7 @@ for record in store.attestations(ref):
 - Attestations last as long as the shard they are about.
 - Only the shard's own scope is searched, because write access goes by scope. If the shard isn't in this store, pass its `ShardRef`, not just the ID.
 - `origin` is only a name. Pass `private_key` to sign, and check with `record.verify(public_key)`.
+- `vouched_by()` does not look at `confidence`. A signed `attest()` with `confidence=0.0` still counts as standing behind the shard.
 - Attestations live in the scope `<scope>:attest:<shard_id>`, so they stay out of prompts built from the scope itself. A token for `project:*` covers them, and one for exactly `project:myproject` doesn't.
 - Nothing counts votes. That is what [Nautilus](https://github.com/aaronmarkham/nautilus) is for.
 - The shard has to be in the store in the clear, not only encrypted.

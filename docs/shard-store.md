@@ -286,7 +286,7 @@ The cache-on-fetch behavior means a once-resolved shard is local forever (until 
 A few things worth being explicit about:
 
 - **Not a database.** No transactions, no joins, no full-text search. Queries are limited to scope and entity lookups.
-- **No built-in locking.** Multiple processes writing to the same store can race on `index.json`. Use one writer per store, or lock at the application layer.
+- **Writers take turns.** Since 0.12.3, processes that share a store take turns through `index.json.lock`. On a network file system, that only works if it supports file locks.
 - **Not access-controlled by itself.** `get()` returns whatever's on disk. Encryption + entitlements provide access control; the bare store doesn't.
 - **Not a queue.** Shards have no ordering beyond `created_at`. `parent_shard_id` gives you lineage but not a stream.
 
