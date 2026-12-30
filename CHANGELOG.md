@@ -23,6 +23,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `TraceEmitter(concurrent=True)` works on Windows, and so do the Claude Code and Kiro recorders, which need it. `spiritwriter-kiro-hook install` still needs a POSIX shell.
 
 ### Changed
+- `list_scopes()` and the scopes in `stats()` leave out attestation scopes (`<scope>:attest:<shard_id>`). `attestations()` is how to find those records. `count()` and the totals in `stats()` still include them.
 - `IPFSBackend.resolve_manifest()` notes where each entry is, so another node can fetch the shards by ID. Before, only the node that published a shard could, and a skill delivered to someone else was "not found". `ShardLocation` has a `kind`, so encrypted and sealed copies are found as well. Nodes on earlier versions can still read these manifests.
 - `ShardStore` tries each copy the network knows of until one opens, when a shard was encrypted or sealed for several people.
 - Processes that share a store no longer lose each other's `cid_map.json` entries, and a crash can't leave half a file.

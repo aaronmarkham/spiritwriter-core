@@ -110,7 +110,7 @@ Content-addressed shard storage.
 - `hydrate(refs) -> str` — Resolve + render context
 - `put_many(shards, *, trusted_keys=None) -> list[ShardRef]` — Store many shards (a list or a generator) and update the index once. Use it for more than a few hundred: `put()` rewrites the index each time
 - `by_scope(scope) -> list[MemoryShard]` — All shards in scope
-- `list_scopes() -> list[str]` — All scopes
+- `list_scopes() -> list[str]` — Scopes that have shards, leaving out attestation scopes. Use `attestations()` to find those records
 - `iter_all() -> Iterator[MemoryShard]` — Iterate all shards
 - `count() -> int` — Total shard count
 

@@ -76,7 +76,7 @@ shards = store.by_scope("user:config")
 # All shards mentioning a given entity (scans plaintext shards — slower)
 articles = store.by_entity("article:f3a8b2...")
 
-# All known scopes
+# Scopes that have shards. Attestation scopes are left out; use attestations().
 scopes = store.list_scopes()
 
 # Iterate everything (skips encrypted and sealed payloads by filename)
@@ -262,7 +262,7 @@ stats = store.stats()
 # }
 ```
 
-`stats()` walks every plaintext shard. For large stores, prefer `count()` and `list_scopes()` if that's all you need.
+`stats()` walks every plaintext shard. Its `scopes` map leaves out attestation scopes, the same as `list_scopes()`. `total_shards` still counts those shards. For large stores, prefer `count()` and `list_scopes()` if that's all you need.
 
 ## Network Fallback (L1/L2)
 
