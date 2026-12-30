@@ -39,7 +39,8 @@ from spiritwriter.fabric.entitlement import (
     EntitlementToken, validate_capability, validate_scope,
     is_expired, get_shard_key, Capability,
 )
-from spiritwriter.fabric.network import NetworkResolver
+from spiritwriter.fabric.backends.s3 import S3ConfigurationError
+from spiritwriter.fabric.network import NetworkResolver, NetworkTimeout, NetworkUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,9 @@ _T = TypeVar("_T")
 
 # Between a scope and the shard that the attestations in it are about.
 _ATTEST = ":attest:"
+
+# A resolver that cannot be asked. The read keeps the refusal it already had.
+_UNREACHABLE = (NetworkUnavailable, NetworkTimeout, S3ConfigurationError)
 
 
 def _public_keys(keys: Iterable[bytes]) -> list[bytes]:
@@ -1001,10 +1005,14 @@ class ShardStore:
         """
         try:
             return opens(copy)
-        except errors:
+        except errors as refusal:
             if not self._resolver:
                 raise
-            for other in self._elsewhere(kind, copy.shard_id):
+            try:
+                others = list(self._elsewhere(kind, copy.shard_id))
+            except _UNREACHABLE as unreachable:
+                raise refusal from unreachable
+            for other in others:
                 if other.to_dict() == copy.to_dict():
                     continue
                 try:
@@ -1021,7 +1029,8 @@ class ShardStore:
         """The copies the resolver knows of. Not every kind of resolver can have more than one."""
         if hasattr(self._resolver, "copies"):
             return self._resolver.copies(kind, shard_id)
-        one = getattr(self._resolver, f"resolve_{kind}")(shard_id)
+        fetch = self._resolver.resolve if kind == "" else getattr(self._resolver, f"resolve_{kind}")
+        one = fetch(shard_id)
         return [] if one is None else [one]
 
     # === Entitlement-Aware Hydration ===
@@ -1061,7 +1070,29 @@ class ShardStore:
         encrypted = self.get_encrypted(shard_id)
         if encrypted is None:
             shard = self.get(shard_id)
-            return None if shard is None else self._entitled(token, shard_id, shard.scope, shard, keys)
+            if shard is None:
+                return None
+            try:
+                return self._entitled(token, shard_id, shard.scope, shard, keys)
+            except PermissionError as refusal:
+                # A plain copy that fails is asked of the network, as an encrypted one already is.
+                if not self._resolver:
+                    raise
+                try:
+                    others = list(self._elsewhere("", shard_id))
+                except _UNREACHABLE as unreachable:
+                    raise refusal from unreachable
+                for other in others:
+                    if other.to_dict() == shard.to_dict():
+                        continue
+                    try:
+                        accepted = self._entitled(token, shard_id, other.scope, other, keys)
+                    except PermissionError:
+                        continue
+                    _atomic_write_text(self._shard_path(shard_id), other.to_json())
+                    self._index_add([(other.scope, shard_id)])
+                    return accepted
+                raise
 
         def opened(copy: EncryptedShard) -> MemoryShard:
             # Before decrypting, so that a token learns nothing about a scope it can't have.
