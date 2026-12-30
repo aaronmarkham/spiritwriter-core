@@ -544,6 +544,34 @@ class TestShardStore:
         assert pruned == 0
         assert store.count() == 1
 
+    def test_prune_keeps_a_shard_stored_again_for_longer(self, store):
+        """A put() between the prune read and the delete must not lose the shard."""
+        shard = MemoryShard(
+            atoms=[ShardAtom(text="Retry limit is 3")],
+            scope="project:api",
+            decay_class=DecayClass.SESSION,
+            created_at="2026-01-01T00:00:00Z",
+        )
+        ref = store.put(shard)
+        read = store.iter_all
+
+        def stored_again_after_reading():
+            shards = list(read())
+            other = ShardStore(store.root)
+            other.put(MemoryShard(
+                atoms=[ShardAtom(text="Retry limit is 3")],
+                scope="project:api",
+                decay_class=DecayClass.PERMANENT,
+            ))
+            return iter(shards)
+
+        store.iter_all = stored_again_after_reading
+        assert store.prune_expired() == 0
+        kept = store.get(ref.shard_id)
+        assert kept is not None
+        assert kept.decay_class is DecayClass.PERMANENT
+        assert store.count() == 1
+
 
 # === TraceEmitter Tests ===
 
