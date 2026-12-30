@@ -20,6 +20,7 @@ arbitrary structured tasks — subclass JobSpec and override to_atoms().
 from __future__ import annotations
 
 import json
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,10 @@ def package_job(
     """
     # Generate a single job key (both shards use same key)
     job_key = generate_job_key()
+    # session is part of shard_id. Without it, two jobs with the same prompt,
+    # scope and agent share a task shard id, and the store keeps the first
+    # job's encrypted copy, which the second job's key cannot open.
+    session = uuid.uuid4().hex
 
     # Build content shard
     content_shard = MemoryShard(
@@ -166,6 +171,7 @@ def package_job(
         origin=agent_id,
         decay_class=DecayClass.ACTIVE,
         tags=["job-content"],
+        session=session,
     )
 
     # Build task shard
@@ -176,6 +182,7 @@ def package_job(
         origin=agent_id,
         decay_class=DecayClass.SESSION,
         tags=["job-task"],
+        session=session,
     )
 
     if private_key is not None:

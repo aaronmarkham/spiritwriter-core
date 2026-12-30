@@ -233,6 +233,7 @@ def create_result_shard(
     agent_id: str = "job-runner",
     *,
     parent_shard_id: str | None = None,
+    session: str | None = None,
 ) -> MemoryShard:
     """Create a result shard from job execution output.
 
@@ -264,6 +265,11 @@ def create_result_shard(
             previous mutate-then-re-put pattern would silently
             invalidate any signature applied at construction — another
             reason to prefer this kwarg over post-hoc field mutation.
+        session: **Keyword-only.** Optional run id included in ``shard_id``.
+            Two jobs with the same prompt and the same outputs otherwise
+            share one result shard, and the store keeps the first job's
+            ``parent_shard_id`` and ``meta``. Leave it unset when a caller
+            pins the result id, as demo 06 does.
     """
     atoms = []
 
@@ -309,6 +315,7 @@ def create_result_shard(
         decay_class=DecayClass.STABLE,
         tags=["job-result"],
         parent_shard_id=parent_shard_id,
+        session=session,
         meta={
             "content_shard_id": job.content_shard_id,
             "task_shard_id": job.task_shard_id,
