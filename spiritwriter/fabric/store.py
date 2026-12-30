@@ -929,8 +929,25 @@ class ShardStore:
                     about, marker, target = shard.scope.rpartition(_ATTEST)
                     if marker and self._scope_of(target) == about:
                         continue
-                    self.delete(shard.shard_id)
-                    pruned += 1
+                    # put() may have kept this shard for longer after the read
+                    # above. Check again under the same lock it uses to raise
+                    # decay_class, then delete only if it is still expired.
+                    with self._index_lock():
+                        raw = _read_if_there(self._shard_path(shard.shard_id))
+                        if raw is None:
+                            continue
+                        current = MemoryShard.from_json(raw)
+                        ttl = ttls.get(current.decay_class)
+                        if ttl is None:
+                            continue
+                        anchor = current.last_checked or current.created_at
+                        anchor_ts = datetime.fromisoformat(
+                            anchor.replace("Z", "+00:00")
+                        ).timestamp()
+                        if now - anchor_ts <= ttl:
+                            continue
+                        self.delete(current.shard_id)
+                        pruned += 1
             except Exception:
                 continue
 
