@@ -245,7 +245,7 @@ def list_refs(prefix: str = "") -> dict:
 @mcp.tool()
 @traced
 def list_scopes() -> dict:
-    """List all scopes that have shards.
+    """List scopes that have shards, leaving out attestation scopes.
 
     Returns:
         Dict with scopes list.

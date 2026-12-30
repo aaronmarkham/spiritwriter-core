@@ -260,6 +260,20 @@ def test_voices_last_as_long_as_what_they_are_about(tmp_path):
     assert len(store.attestations(kept)) == 1 and store.attestations(gone) == []
 
 
+def test_attestation_scopes_stay_out_of_the_scope_list(tmp_path):
+    store = ShardStore(tmp_path)
+    ref = store.put(_fact())
+    store.attest(ref, "ann")
+    attest_scope = f"project:x:attest:{ref.shard_id}"
+    assert store.list_scopes() == ["project:x"]
+    assert attest_scope not in store.stats()["scopes"]
+    assert store.stats()["scopes"] == {"project:x": 1}
+    assert store.count() == 2
+    assert store.stats()["total_shards"] == 2
+    assert len(store.attestations(ref)) == 1
+    assert store.by_scope(attest_scope)
+
+
 def test_look_alikes_are_not_counted(tmp_path):
     store = ShardStore(tmp_path)
     one, two = store.put(_fact()), store.put(_fact("5"))

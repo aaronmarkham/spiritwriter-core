@@ -772,8 +772,12 @@ class ShardStore:
         return None
 
     def list_scopes(self) -> list[str]:
-        """List all scopes that have shards."""
-        return list(self._load_index().keys())
+        """List scopes that have shards, leaving out attestation scopes.
+
+        Attestations live in ``<scope>:attest:<shard_id>``. Find them with
+        :meth:`attestations`.
+        """
+        return [scope for scope in self._load_index() if _ATTEST not in scope]
 
     def iter_all(self) -> Iterator[MemoryShard]:
         """Iterate all plaintext shards in the store.
@@ -1203,14 +1207,19 @@ class ShardStore:
         return self._opened("sealed", sealed, lambda copy: unseal_shard(copy, owner_private_key), UnsealError)
 
     def stats(self) -> dict:
-        """Summary statistics."""
+        """Summary statistics.
+
+        ``scopes`` leaves out attestation scopes. ``total_shards``,
+        ``total_atoms``, and ``by_decay_class`` still count those shards.
+        """
         index = self._load_index()
         by_scope: dict[str, int] = {}
         by_decay: dict[str, int] = {}
         total_atoms = 0
 
         for shard in self.iter_all():
-            by_scope[shard.scope] = by_scope.get(shard.scope, 0) + 1
+            if _ATTEST not in shard.scope:
+                by_scope[shard.scope] = by_scope.get(shard.scope, 0) + 1
             dc = shard.decay_class.value
             by_decay[dc] = by_decay.get(dc, 0) + 1
             total_atoms += len(shard.atoms)
