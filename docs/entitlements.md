@@ -145,7 +145,7 @@ A token says you may read a shard, not who wrote it, and `origin` is only a name
 context = store.hydrate_with_entitlement(token, trusted_keys=[aaron_public_key])
 ```
 
-Every shard then needs one of those Ed25519 keys behind it, or the call raises `PermissionError` and returns nothing. A shard that can't be found raises too, instead of being skipped. A key stands behind a shard it signed, or one it vouched for with a signed `store.attest()` that is in this store. If any trusted key says the shard is `denied` or `ended`, that wins, so an author can withdraw a skill. It only stops later reads, in stores that have the withdrawal: take one in with `store.put(record, trusted_keys=[...])`, so that an unsigned copy can't keep it out. A signed withdrawal is never pruned.
+Every shard then needs one of those Ed25519 keys behind it, or the call raises `PermissionError` and returns nothing. A shard that can't be found raises too, instead of being skipped. If the local copy fails that check and the store has a resolver, the network is asked for another copy. If the network cannot be asked, the refusal stands, and the network error is its cause. A key stands behind a shard it signed, or one it vouched for with a signed `store.attest()` that is in this store. If any trusted key says the shard is `denied` or `ended`, that wins, so an author can withdraw a skill. It only stops later reads, in stores that have the withdrawal: take one in with `store.put(record, trusted_keys=[...])`, so that an unsigned copy can't keep it out. A signed withdrawal is never pruned.
 
 An attestation covers what is in the `shard_id`, not `tags` or `meta`. Those are dropped from a shard that is trusted by attestation only.
 

@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from spiritwriter.fabric import (
-    AtomStatus, Capability, MemoryShard, ShardAtom, ShardStore, create_entitlement, generate_job_key,
-    JobSpec, generate_signing_keypair, hydrate_job, key_card, open_token, opening_key, package_job, seal_token,
-    serialize_token,
+    AtomStatus, Capability, MemoryShard, NetworkUnavailable, ShardAtom, ShardStore, create_entitlement,
+    generate_job_key, JobSpec, generate_signing_keypair, hydrate_job, key_card, open_token, opening_key,
+    package_job, seal_token, serialize_token,
 )
 from spiritwriter.fabric.crypto import encrypt_shard
 from spiritwriter.fabric.runner import JobRunnerError
@@ -241,6 +241,36 @@ def test_a_missing_shard_is_an_error_when_it_matters_who_wrote_it(store):
     assert "do it" in store.hydrate_with_entitlement(token)
     with pytest.raises(PermissionError, match="not found"):
         store.hydrate_with_entitlement(token, trusted_keys=[ANN_PUB])
+
+
+def test_a_signed_network_copy_is_read_past_an_unsigned_local_one(tmp_path):
+    signed = skill(signer=ANN)
+
+    class Network:
+        def resolve(self, shard_id):
+            return signed
+
+        def resolve_encrypted(self, shard_id):
+            return None
+
+    store = ShardStore(tmp_path / "r", resolver=Network())
+    store.put(skill())
+    assert "do it" in store.hydrate_with_entitlement(grant([signed], KEY), trusted_keys=[ANN_PUB])
+    assert store.get(signed.shard_id).signature == signed.signature
+
+
+def test_an_offline_refusal_stays_a_refusal(tmp_path):
+    class Offline:
+        def resolve(self, shard_id):
+            raise NetworkUnavailable("no route")
+
+        resolve_encrypted = resolve
+
+    store = ShardStore(tmp_path / "r", resolver=Offline())
+    store.encrypt_and_store(skill(), KEY)
+    with pytest.raises(PermissionError, match="not entitled") as refused:
+        store.hydrate_with_entitlement(grant([skill()], KEY, scopes=["other:*"]))
+    assert isinstance(refused.value.__cause__, NetworkUnavailable)
 
 
 def test_a_bad_copy_does_not_stay(tmp_path):

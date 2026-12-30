@@ -33,6 +33,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
 - `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good.
 - Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says. `hydrate_job()` now also checks the token's scopes, which it never did. A bad copy fetched from the network no longer blocks a good one.
+- A plain local copy that fails an entitlement read is checked against the network, as an encrypted copy already was. If the network cannot be asked, the original refusal is raised, with the network error as its cause.
 - A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
 
 ### Compatibility
