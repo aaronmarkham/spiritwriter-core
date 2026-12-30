@@ -260,6 +260,56 @@ def test_voices_last_as_long_as_what_they_are_about(tmp_path):
     assert len(store.attestations(kept)) == 1 and store.attestations(gone) == []
 
 
+def _file_of(store, shard_id):
+    return store.shards_dir / shard_id[:2] / f"{shard_id[2:]}.json"
+
+
+def test_a_damaged_record_does_not_block_reading_or_withdrawing(tmp_path):
+    private, public = generate_signing_keypair()
+    store = ShardStore(tmp_path)
+    skill = _fact(origin="ann")
+    skill.sign(private)
+    store.put(skill)
+    record = store.attest(skill.ref, "eve")
+    _file_of(store, record.shard_id).write_text("{")
+    assert store.vouched_by(skill, [public]) is None
+    ended = store.get(store.attest(skill.ref, "ann", status="ended", private_key=private).shard_id)
+    assert ended.atoms[0].status is AtomStatus.ENDED
+
+
+def test_a_signed_copy_replaces_a_damaged_one(tmp_path):
+    private, public = generate_signing_keypair()
+    store = ShardStore(tmp_path)
+    skill = _fact(origin="ann")
+    skill.sign(private)
+    store.put(skill)
+    _file_of(store, skill.shard_id).write_text("{")
+    store.put(skill, trusted_keys=[public])
+    assert store.get(skill.shard_id).verify(public)
+
+
+@pytest.mark.parametrize("field, value", [("signature", 1), ("text", 1)])
+def test_a_record_with_the_wrong_type_does_not_block_a_withdrawal(tmp_path, field, value):
+    private, public = generate_signing_keypair()
+    store = ShardStore(tmp_path)
+    skill = _fact(origin="ann")
+    skill.sign(private)
+    store.put(skill)
+    record = store.get(store.attest(skill.ref, "ann", private_key=private).shard_id)
+    path = _file_of(store, record.shard_id)
+    data = json.loads(path.read_text())
+    if field == "text":
+        data["atoms"][0]["text"] = value
+        changed = MemoryShard.from_dict({k: v for k, v in data.items() if k != "shard_id"})
+        data["shard_id"] = changed.shard_id
+    else:
+        data[field] = value
+    path.write_text(json.dumps(data))
+    ended = store.get(store.attest(skill.ref, "ann", status="ended", private_key=private).shard_id)
+    assert ended.atoms[0].status is AtomStatus.ENDED
+    assert store.vouched_by(skill, [public]) is None
+
+
 def test_look_alikes_are_not_counted(tmp_path):
     store = ShardStore(tmp_path)
     one, two = store.put(_fact()), store.put(_fact("5"))

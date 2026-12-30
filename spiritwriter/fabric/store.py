@@ -499,10 +499,18 @@ class ShardStore:
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(path, shard.to_json())
-        elif any(_signed_by(shard, k) for k in keys) and not any(_signed_by(MemoryShard.from_json(path.read_text("utf-8")), k) for k in keys):
+        elif any(_signed_by(shard, k) for k in keys) and not self._stored_signed_by(path, keys):
             _atomic_write_text(path, shard.to_json())
         elif shard.origin is None:
             self._keep_longer(shard)
+
+    def _stored_signed_by(self, path: Path, keys: list[bytes]) -> bool:
+        """Whether the copy on disk is signed by one of ``keys``. A damaged copy is not."""
+        try:
+            stored = MemoryShard.from_json(path.read_text("utf-8"))
+        except (ValueError, TypeError, KeyError):
+            return False
+        return any(_signed_by(stored, k) for k in keys)
 
     def _keep_longer(self, shard: MemoryShard) -> None:
         """Raise the stored copy's decay class to that of ``shard`` if it lives longer."""
@@ -713,13 +721,17 @@ class ShardStore:
                 return r.signature is None
             try:
                 return r.verify(public_key)
-            except (ValueError, InvalidSignature):
+            except (ValueError, TypeError, InvalidSignature):
                 return False
 
         with self._index_lock():
+            # A record that can't be read, or whose fields have the wrong type,
+            # is left alone so that a withdrawal still gets through.
             earlier = [
-                r for r in self.by_scope(record.scope)
-                if (r.origin, r.session) == (origin, session) and r.atoms
+                r for r in self._readable_in(record.scope)
+                if isinstance(r.origin, str) and (r.session is None or isinstance(r.session, str))
+                and (r.origin, r.session) == (origin, session) and r.atoms
+                and isinstance(r.atoms[0].text, str)
                 and (r.atoms[0].text == said or r.atoms[0].text.startswith((f"{said}, record ", f"{said}, replacing ")))
                 and authentic(r)
             ]
@@ -755,6 +767,18 @@ class ShardStore:
         if scope is None and isinstance(shard, ShardRef):
             scope = shard.scope
         return [] if scope is None else self._attestations_in(scope, shard_id)
+
+    def _readable_in(self, scope: str) -> list[MemoryShard]:
+        """Shards in a scope that can be read. One that can't is left out."""
+        found = []
+        for sid in self._load_index().get(scope, []):
+            try:
+                shard = self.get(sid)
+            except (ValueError, TypeError, KeyError):
+                continue
+            if shard is not None:
+                found.append(shard)
+        return found
 
     def _attestations_in(self, scope: str, shard_id: str) -> list[MemoryShard]:
         return [
@@ -1039,7 +1063,18 @@ class ShardStore:
         keys = _public_keys(trusted_keys)
         # By the shard's own scope, which is in its address. What an envelope
         # says about scope is not signed.
-        said = [(r, k) for r in self._attestations_in(shard.scope, shard.shard_id)
+        records = []
+        for sid in self._load_index().get(f"{shard.scope}{_ATTEST}{shard.shard_id}", []):
+            try:
+                record = self.get(sid)
+            except (ValueError, TypeError, KeyError):
+                # It could be a withdrawal, so nobody counts as standing behind the shard.
+                logger.warning("Could not read an attestation about shard %s", shard.shard_id)
+                return None
+            if record is not None:
+                records.append(record)
+        said = [(r, k) for r in records
+                if r.origin is not None and any(a.entity == shard.shard_id and a.key == "holds" for a in r.atoms)
                 for k in keys if _signed_by(r, k)]
         # A later word from the same voice replaces an earlier one.
         replaced = {(r.parent_shard_id, k) for r, k in said}

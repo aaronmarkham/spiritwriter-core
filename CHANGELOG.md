@@ -34,6 +34,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good.
 - Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says. `hydrate_job()` now also checks the token's scopes, which it never did. A bad copy fetched from the network no longer blocks a good one.
 - A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
+- One attestation that can't be read no longer stops `vouched_by()` or a withdrawal. `vouched_by()` treats that record as no voucher. `attest()` skips it. `put(trusted_keys=...)` treats a damaged copy as unsigned.
 
 ### Compatibility
 - Shards that name an `origin` keep their `shard_id`, and code that sets one works as before.
