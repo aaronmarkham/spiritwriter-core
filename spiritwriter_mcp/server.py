@@ -19,6 +19,7 @@ import functools
 import json
 import os
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -399,6 +400,42 @@ def get_resume_stage(pipeline: str) -> dict:
 
 # === Entry Point ===
 
+def _ends_with_torn_line(path: Path) -> bool:
+    """True when ``path`` exists and its last line has no newline."""
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            if handle.tell() == 0:
+                return False
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
+
+
+def _trace_path_for_start(requested: Path) -> Path:
+    """Keep a torn trace file and continue in a new file beside it.
+
+    A concurrent emitter refuses to extend a torn chain. Leaving the broken
+    file untouched keeps that evidence, and a new file lets the server start.
+    A later start with the same ``--trace`` path reuses the new file while
+    the original is still torn.
+    """
+    if not _ends_with_torn_line(requested):
+        return requested
+    candidate = requested.with_name(f"{requested.stem}-recovered{requested.suffix}")
+    index = 2
+    while candidate.exists() and _ends_with_torn_line(candidate):
+        candidate = requested.with_name(f"{requested.stem}-recovered-{index}{requested.suffix}")
+        index += 1
+    print(
+        f"{requested}: last line is incomplete (torn append); "
+        f"leaving it unchanged and writing the trace to {candidate}",
+        file=sys.stderr,
+    )
+    return candidate
+
+
 def main():
     global store, emitter
 
@@ -423,7 +460,7 @@ def main():
     if args.trace:
         import uuid
         run_id = str(uuid.uuid4())[:8]
-        trace = Path(args.trace)
+        trace = _trace_path_for_start(Path(args.trace))
         emitter = TraceEmitter(
             run_id=run_id,
             agent_id="mcp-server",
