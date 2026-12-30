@@ -151,9 +151,9 @@ class FrioStore:
 
     def update_checked(self, shard):
         """Bump last_checked and check_count after a check cycle."""
-        from spiritwriter.fabric.shard import _now_iso
+        from datetime import datetime, timezone
         # Shards are immutable — we write updated metadata
-        shard.last_checked = _now_iso()
+        shard.last_checked = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         shard.check_count += 1
         # Re-persist (same shard_id since atoms/scope/origin unchanged)
         path = self._store._shard_path(shard.shard_id)
