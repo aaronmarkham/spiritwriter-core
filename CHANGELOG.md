@@ -38,6 +38,7 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 ### Compatibility
 - Shards that name an `origin` keep their `shard_id`, and code that sets one works as before.
 - Earlier releases refuse to load a shard without an `origin`, so upgrade readers before writers.
+- A shard that an earlier release stored with `origin=None` no longer loads. Its `shard_id` covered the null, and this release leaves a missing `origin` out of the address, so loading it raises `ValueError: Shard content mismatch`. `origin` was meant to be required, but nothing checked it.
 
 ## [0.12.7] — 2026-12-26
 

@@ -143,7 +143,7 @@ Content-addressed shard storage.
 **Entitlement:**
 - `hydrate_with_entitlement(token, *, trusted_keys=None) -> str` — Validate + decrypt + render. With `trusted_keys`, refuse any shard none of them stands behind
 - `read_entitled(token, shard_id, *, trusted_keys=None) -> MemoryShard | None` — One of its shards, with the same checks
-- `vouched_by(shard, trusted_keys) -> bytes | None` — The first of these keys that signed the shard, or signed an attestation for it
+- `vouched_by(shard, trusted_keys) -> bytes | None` — The first of these keys that signed the shard, or signed an attestation for it. `confidence` is not looked at, so a signed `attest()` with `confidence=0.0` still counts
 
 **Maintenance:**
 - `prune_expired() -> int` — Remove expired shards
