@@ -56,6 +56,6 @@ def test_a_second_run_indexes_what_a_killed_one_left(tmp_path):
     store = ShardStore(tmp_path)
     store.put_many([shard(1), shard(2)])
     store.index_path.unlink()  # as if killed before the index was written
-    assert store.by_scope("docs:a") == []
+    assert {s.shard_id for s in store.by_scope("docs:a")} == {shard(1).shard_id, shard(2).shard_id}
     store.put_many([shard(1), shard(2)])
     assert len(store.by_scope("docs:a")) == 2

@@ -316,9 +316,10 @@ class ShardStore:
 
         A corrupt index (e.g. torn by a writer from before atomic saves) is
         rebuilt from the shard files in memory only: readers take no lock
-        and never write, so a read-only store still works. Write paths
-        persist the healed index when they save; :meth:`reindex` persists it
-        explicitly.
+        and never write, so a read-only store still works. A missing index
+        is rebuilt the same way when shard files are still there. A new
+        store with no shards stays empty. Write paths persist the healed
+        index when they save; :meth:`reindex` persists it explicitly.
         """
         try:
             index = self._read_index()
@@ -329,7 +330,16 @@ class ShardStore:
                 self.index_path,
             )
             return self._scan_index()
-        return {} if index is None else index
+        if index is None:
+            rebuilt = self._scan_index()
+            if rebuilt:
+                logger.warning(
+                    "Shard index %s is missing; rebuilding in memory from shard "
+                    "files (run reindex() to persist)",
+                    self.index_path,
+                )
+            return rebuilt
+        return index
 
     def _scan_index(
         self, order: dict[str, list[str]] | None = None
@@ -377,7 +387,17 @@ class ShardStore:
     def _index_add(self, entries: Iterable[tuple[str, str]]) -> None:
         """Ensure each ``(scope, shard_id)`` is listed. Idempotent."""
         with self._index_lock():
+            entries = list(entries)
+            missing = not self.index_path.exists()
             index = self._load_index()
+            if missing:
+                # The scan finds shards this write just stored, sorted by id.
+                # Drop those ids so they are listed again in the order given.
+                adding = {shard_id for _, shard_id in entries}
+                for scope in list(index):
+                    index[scope] = [shard_id for shard_id in index[scope] if shard_id not in adding]
+                    if not index[scope]:
+                        del index[scope]
             listed: dict[str, set[str]] = {}
             changed = False
             for scope, shard_id in entries:
@@ -477,8 +497,8 @@ class ShardStore:
         ``shards`` may be a generator, and is not held in memory. If it raises
         partway, or a shard is refused, what was already written is indexed
         before the error reaches you. If the process is killed, run it again or
-        call :meth:`reindex`: until then the written shards can be read by id,
-        but :meth:`by_scope` doesn't list them.
+        call :meth:`put_many` again. Until the index is written, a missing
+        ``index.json`` is rebuilt from the shard files.
         """
         keys = [] if trusted_keys is None else _public_keys(trusted_keys)
         refs: list[ShardRef] = []
