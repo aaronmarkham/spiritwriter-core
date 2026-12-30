@@ -527,6 +527,28 @@ class TestShardStore:
         assert pruned == 0
         assert store.count() == 1
 
+    def test_storing_again_keeps_a_shard_through_prune(self, store):
+        """A fact first stored past its TTL survives tonight's prune if it is stored again today."""
+        from datetime import datetime, timedelta, timezone
+
+        def fact(days_ago):
+            when = datetime.now(timezone.utc) - timedelta(days=days_ago)
+            return MemoryShard(
+                atoms=[ShardAtom(text="Retry limit is 3")],
+                scope="project:api",
+                created_at=when.isoformat(),
+            )
+
+        store.put(fact(days_ago=91))
+        ref = store.put(fact(days_ago=0))
+        store.prune_expired()
+        assert store.has(ref.shard_id)
+        kept = store.get(ref.shard_id)
+        assert kept is not None and kept.last_checked is not None
+        first_check = kept.last_checked
+        store.put(fact(days_ago=0))
+        assert store.get(ref.shard_id).last_checked == first_check
+
     def test_prune_respects_last_checked(self, store):
         """A shard with old created_at but recent last_checked should survive."""
         from datetime import datetime, timezone
