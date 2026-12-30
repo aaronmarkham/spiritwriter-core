@@ -180,6 +180,20 @@ class TestPackageJob:
         pkg = package_job(tmp_store, sample_atoms, sample_spec, agent_id=agent_id)
         assert pkg.entitlement_token.budget_usd == 15.0
 
+    def test_a_second_job_with_the_same_prompt_can_be_opened(
+        self, tmp_store, sample_spec, agent_id,
+    ):
+        first = package_job(
+            tmp_store, [ShardAtom(text="report A")], sample_spec, agent_id=agent_id,
+        )
+        second = package_job(
+            tmp_store, [ShardAtom(text="report B")], sample_spec, agent_id=agent_id,
+        )
+        assert first.content_shard_id != second.content_shard_id
+        assert first.task_shard_id != second.task_shard_id
+        assert hydrate_job(tmp_store, first.spawn_task_text()).content_shard.atoms[0].text == "report A"
+        assert hydrate_job(tmp_store, second.spawn_task_text()).content_shard.atoms[0].text == "report B"
+
     def test_spawn_task_text(self, tmp_store, sample_atoms, sample_spec, agent_id):
         pkg = package_job(tmp_store, sample_atoms, sample_spec, agent_id=agent_id)
         text = pkg.spawn_task_text()
@@ -305,6 +319,32 @@ class TestCreateResultShard:
         job = hydrate_job(tmp_store, pkg.spawn_task_text())
         result = create_result_shard(job, {"outputs": []})
         assert result.parent_shard_id is None
+
+    def test_result_session_keeps_each_jobs_parent_and_meta(
+        self, tmp_store, sample_spec, agent_id,
+    ):
+        outputs = {"outputs": [{"type": "text", "ref": "same"}]}
+        stored = []
+        for text, parent, session in (
+            ("report A", "parent-a", "job-a"),
+            ("report B", "parent-b", "job-b"),
+        ):
+            pkg = package_job(
+                tmp_store, [ShardAtom(text=text)], sample_spec, agent_id=agent_id,
+            )
+            job = hydrate_job(tmp_store, pkg.spawn_task_text())
+            plain = create_result_shard(job, outputs, parent_shard_id=parent)
+            tagged = create_result_shard(
+                job, outputs, parent_shard_id=parent, session=session,
+            )
+            assert plain.session is None
+            assert tagged.shard_id != plain.shard_id
+            tmp_store.put(tagged)
+            stored.append(tmp_store.get(tagged.shard_id))
+        assert stored[0].shard_id != stored[1].shard_id
+        assert stored[0].parent_shard_id == "parent-a"
+        assert stored[1].parent_shard_id == "parent-b"
+        assert stored[0].meta["content_shard_id"] != stored[1].meta["content_shard_id"]
 
     def test_parent_shard_id_kwarg_pins_lineage(self, tmp_store, sample_atoms, sample_spec, agent_id):
         """Passing parent_shard_id makes lineage first-class — no need

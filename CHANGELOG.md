@@ -4,6 +4,12 @@ All notable changes to `spiritwriter` are documented here. The format follows [K
 
 Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. Releases through 0.8.3 were published under the distribution name `spiritwriter-core`.
 
+## [Unreleased]
+
+### Fixed
+- `package_job()` gives each job a random `session`, so two jobs with the same prompt, scope and agent get shard IDs of their own. The second job can be opened. A runner older than 0.12.5 cannot load a shard that carries `session`.
+- `create_result_shard()` takes an optional `session`. With one, two jobs that produce the same outputs keep separate result shards, including each job's `parent_shard_id` and `meta`. Without it, the result ID stays the same, which demo 06 pins.
+
 ## [0.12.8] — 2026-12-27
 
 **The same content has the same address, whoever stores it, and an agent can check who wrote what it is about to act on.** `shard_id` always included `origin`, so two agents with the same fact got two addresses. A shard can now leave `origin` out, and who vouches for it is recorded beside it.
