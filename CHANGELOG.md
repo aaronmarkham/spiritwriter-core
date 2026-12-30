@@ -31,7 +31,8 @@ Entries before 0.8.0 are not backfilled; consult `git log` for earlier history. 
 - The MCP server carries its trace on after a restart on Windows as well, instead of starting a new file.
 - The Kiro recorder gives up on an input pipe that is never closed on Windows too. It used to wait there forever.
 - Storing a shard without an `origin` again raises its `decay_class` if the new one lives longer. Shards with an origin keep the first writer's, as before.
-- `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good.
+- `prune_expired()` keeps an attestation for as long as the shard it is about, and a signed one that denies or ends a shard for good. It also keeps a signed attestation that replaces another one, so a withdrawal that was taken back stays taken back.
+- `attest()` replaces every standing record of that signer that says something else, so a withdrawal made in two stores can be taken back.
 - Reading through an entitlement token refuses a shard whose content or scope is not what its encrypted envelope says. `hydrate_job()` now also checks the token's scopes, which it never did. A bad copy fetched from the network no longer blocks a good one.
 - A shard whose fields were set to something it could never be loaded with is refused when it is stored, not when it is read.
 
