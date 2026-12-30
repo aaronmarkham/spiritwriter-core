@@ -99,8 +99,10 @@ class TestShardBackendUpsertLineage:
 class TestShardBackendMetadataUpdate:
     """Bug fix: metadata-only update must produce a new shard."""
 
-    def test_metadata_only_update_persists(self, tmp_path):
-        backend = ShardBackend(tmp_path / "shards")
+    @pytest.mark.parametrize("encryption_key", [None, "job"])
+    def test_metadata_only_update_persists(self, tmp_path, encryption_key):
+        key = None if encryption_key is None else generate_job_key()
+        backend = ShardBackend(tmp_path / "shards", encryption_key=key)
         backend.add(documents=["Content"], ids=["d1"], metadatas=[{"wing": "test", "tag": "old"}])
         sid_before = backend.get_shard_id("d1")
 
@@ -114,6 +116,8 @@ class TestShardBackendMetadataUpdate:
 
         # Content must be unchanged
         assert result["documents"][0] == "Content"
+        # Metadata is not part of the address
+        assert backend.get_shard_id("d1") == sid_before
 
     def test_metadata_update_preserves_content(self, tmp_path):
         backend = ShardBackend(tmp_path / "shards")

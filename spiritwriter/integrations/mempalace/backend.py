@@ -34,7 +34,7 @@ from typing import Any
 
 from spiritwriter.fabric.shard import MemoryShard, ShardAtom, AtomKind, DecayClass
 from spiritwriter.fabric.store import ShardStore
-from spiritwriter.fabric.crypto import DecryptionError
+from spiritwriter.fabric.crypto import DecryptionError, encrypt_shard
 
 logger = logging.getLogger(__name__)
 
@@ -280,13 +280,17 @@ class ShardBackend:
                 if shard is None:
                     raise KeyError(f"Shard {shard_id[:12]} not found for drawer {drawer_id}")
 
-                # Merge new metadata and force-write
+                # Merge new metadata and force-write. The shard_id does not
+                # change, so the stored copy has to be replaced. encrypt_and_store()
+                # keeps an encrypted file that is already there.
                 shard.meta.update(new_meta)
                 shard.meta["drawer_id"] = drawer_id
-                path = self._store._shard_path(shard_id)
                 if self._encryption_key:
-                    self._store.encrypt_and_store(shard, self._encryption_key)
+                    encrypted = encrypt_shard(shard, self._encryption_key)
+                    path = self._store._encrypted_path(shard_id)
+                    path.write_text(encrypted.to_json(), encoding="utf-8")
                 else:
+                    path = self._store._shard_path(shard_id)
                     path.write_text(shard.to_json(), encoding="utf-8")
 
         if self._chroma is not None:
