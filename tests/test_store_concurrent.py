@@ -119,6 +119,29 @@ class TestIndexRecovery:
         assert store.count() == 2
         assert [s.shard_id for s in store.by_scope("project:a")] == [a.shard_id]
 
+    def test_a_missing_index_still_lists_a_withdrawal(self, tmp_path):
+        from spiritwriter.fabric import generate_signing_keypair
+
+        store = ShardStore(tmp_path)
+        private, public = generate_signing_keypair()
+        skill = MemoryShard(atoms=[ShardAtom(text="Deploy on Fridays")], scope="skill:deploy", origin="ann")
+        skill.sign(private)
+        store.put(skill)
+        store.attest(skill.ref, "ann", status="ended", private_key=private)
+        assert store.vouched_by(skill, [public]) is None
+
+        store.index_path.unlink()
+        assert store.vouched_by(skill, [public]) is None
+
+        store.put(MemoryShard(atoms=[ShardAtom(text="something else")], scope="project:x", origin="ann"))
+        assert store.count() == 3
+
+    def test_a_new_store_with_no_shards_stays_empty(self, tmp_path):
+        store = ShardStore(tmp_path)
+        assert store.count() == 0
+        assert store.list_scopes() == []
+        assert not store.index_path.exists()
+
     def test_reentrant_lock(self, tmp_path):
         store = ShardStore(tmp_path)
         with store._index_lock():
