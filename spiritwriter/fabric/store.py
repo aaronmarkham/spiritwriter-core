@@ -980,9 +980,21 @@ class ShardStore:
         return self._encrypted_path(shard_id).exists()
 
     def encrypt_and_store(self, shard: MemoryShard, key: bytes) -> EncryptedShard:
-        """Encrypt a shard and store the encrypted version. Returns EncryptedShard."""
+        """Encrypt a shard and store the encrypted version. Returns EncryptedShard.
+
+        The store keeps one encrypted copy per shard id. Storing the same shard
+        again with the same key leaves that copy in place. If the copy already
+        there does not open with ``key``, this raises ``ValueError``.
+        """
         encrypted = encrypt_shard(shard, key)
         self.put_encrypted(encrypted)
+        stored = self.get_encrypted(encrypted.shard_id)
+        try:
+            decrypt_shard(stored, key)
+        except DecryptionError as exc:
+            raise ValueError(
+                f"Shard {shard.shard_id} is already stored and does not open with this key"
+            ) from exc
         return encrypted
 
     def decrypt_and_get(self, shard_id: str, key: bytes) -> MemoryShard:
