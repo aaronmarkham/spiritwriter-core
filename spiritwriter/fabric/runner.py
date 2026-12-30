@@ -26,6 +26,7 @@ from spiritwriter.fabric.entitlement import (
     EntitlementToken, deserialize_token, validate_capability,
     validate_budget, is_expired, Capability,
 )
+from spiritwriter.fabric.crypto import DecryptionError
 from spiritwriter.fabric.emitter import TraceEmitter
 
 
@@ -167,6 +168,12 @@ def hydrate_job(
             shard = store.read_entitled(token, shard_id, trusted_keys=keys)
         except PermissionError as e:
             raise JobRunnerError(str(e)) from e
+        except (KeyError, DecryptionError) as e:
+            if tracer:
+                tracer.capability_checked(
+                    token_id=token.token_id, capability=Capability.SHARD_READ, allowed=False,
+                )
+            raise JobRunnerError(f"{which} shard {shard_id} could not be read: {e}") from e
         if shard is None:
             raise JobRunnerError(f"{which} shard {shard_id} not found in store")
         return shard

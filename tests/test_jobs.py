@@ -256,6 +256,34 @@ class TestHydrateJob:
         with pytest.raises(JobRunnerError, match="not found"):
             hydrate_job(empty_store, task_text)
 
+    def test_a_plain_shard_the_token_does_not_list_is_refused(self, tmp_store, sample_spec, agent_id):
+        other = MemoryShard(atoms=[ShardAtom(text="not in the token")], scope="job:content", origin="me")
+        tmp_store.put(other)
+        pkg = package_job(tmp_store, [ShardAtom(text="content")], sample_spec, agent_id=agent_id)
+        tag = "<content-shard>"
+        text = pkg.spawn_task_text().replace(tag + pkg.content_shard_id, tag + other.shard_id)
+        with pytest.raises(JobRunnerError, match="does not list"):
+            hydrate_job(tmp_store, text)
+        with pytest.raises(PermissionError, match="does not list"):
+            tmp_store.read_entitled(pkg.entitlement_token, other.shard_id)
+
+    def test_a_wrong_key_is_a_job_error(self, tmp_store, sample_spec, agent_id, tmp_path):
+        pkg = package_job(tmp_store, [ShardAtom(text="content")], sample_spec, agent_id=agent_id)
+        pkg.entitlement_token.shard_keys[pkg.content_shard_id] = serialize_key(generate_job_key())
+        tracer = TraceEmitter(run_id="bad-key", agent_id=agent_id, out_path=str(tmp_path / "bad-key.jsonl"))
+        with pytest.raises(JobRunnerError, match="Content shard"):
+            hydrate_job(tmp_store, pkg.spawn_task_text(), tracer=tracer)
+        events = [json.loads(line) for line in Path(tracer.out_path).read_text().splitlines() if line.strip()]
+        assert any(e["type"] == "capability_checked" and e["allowed"] is False for e in events)
+
+    def test_a_missing_key_is_a_job_error(self, tmp_path, sample_spec, agent_id):
+        store = ShardStore(tmp_path / "store")
+        pkg = package_job(store, [ShardAtom(text="content")], sample_spec, agent_id=agent_id)
+        del pkg.entitlement_token.shard_keys[pkg.task_shard_id]
+        tracer = TraceEmitter(run_id="no-key", agent_id=agent_id, out_path=str(tmp_path / "no-key.jsonl"))
+        with pytest.raises(JobRunnerError, match="does not list"):
+            hydrate_job(store, pkg.spawn_task_text(), tracer=tracer)
+
 
 class TestBudgetTracker:
     def test_basic_tracking(self):

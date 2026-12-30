@@ -1053,11 +1053,14 @@ class ShardStore:
     ) -> MemoryShard | None:
         """One shard a token gives the key to, or ``None`` if it can't be found.
 
-        Raises ``PermissionError`` if it is not what its address and envelope
-        say, is in a scope the token doesn't allow, or has none of
-        ``trusted_keys`` behind it. Expiry and capabilities are for the caller.
+        Raises ``PermissionError`` if the token does not list the shard, if it
+        is not what its address and envelope say, is in a scope the token
+        doesn't allow, or has none of ``trusted_keys`` behind it. Expiry and
+        capabilities are for the caller.
         """
         keys = None if trusted_keys is None else _public_keys(trusted_keys)
+        if shard_id not in token.shard_keys:
+            raise PermissionError(f"Token does not list shard {shard_id}")
         encrypted = self.get_encrypted(shard_id)
         if encrypted is None:
             shard = self.get(shard_id)
