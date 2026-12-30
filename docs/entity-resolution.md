@@ -470,7 +470,7 @@ Bucket size is a precision/recall trade-off. Wider buckets catch more matches bu
 Exposed for cases where you want to inspect or pre-process before resolution:
 
 ```python
-from spiritwriter.fabric.canonicalize import normalize_name, normalize_date, fuzzy_score
+from spiritwriter.fabric import normalize_name, normalize_date, fuzzy_score
 
 normalize_name("  martinez, carlos a.  ")   # "MARTINEZ CARLOS A"
 normalize_name("DE LA CRUZ")                 # "DE LA CRUZ"
