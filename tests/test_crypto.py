@@ -75,6 +75,20 @@ def test_key_serialization_roundtrip():
     assert deserialize_key(serialize_key(key)) == key
 
 
+def test_encrypt_and_store_refuses_a_key_the_stored_copy_does_not_open(tmp_path):
+    from spiritwriter.fabric.store import ShardStore
+
+    store = ShardStore(tmp_path)
+    shard = _make_shard()
+    first, second = generate_job_key(), generate_job_key()
+    store.encrypt_and_store(shard, first)
+    store.encrypt_and_store(shard, first)
+    assert decrypt_shard(store.get_encrypted(shard.shard_id), first).atoms[0].text == "test fact"
+    with pytest.raises(ValueError, match="does not open"):
+        store.encrypt_and_store(shard, second)
+    assert store.decrypt_and_get(shard.shard_id, first).atoms[0].text == "test fact"
+
+
 def test_invalid_key_length():
     with pytest.raises(ValueError):
         deserialize_key(serialize_key(b"short"))

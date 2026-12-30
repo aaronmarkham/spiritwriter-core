@@ -110,6 +110,8 @@ enc = store.get_encrypted(encrypted.shard_id)           # operator side: metadat
 decrypted = store.decrypt_and_get(encrypted.shard_id, key)  # holder side: full content
 ```
 
+The store keeps one encrypted copy per `shard_id`. `encrypt_and_store()` raises `ValueError` if that copy does not open with the key you gave. Storing the same shard again with the same key still works. To let another agent read the shard, use the key it already has, and give each agent a token of its own.
+
 See [shard-store.md](shard-store.md#encrypted-shards) for the lifecycle of encrypted shards in storage.
 
 ## NaCl Sealed-Box Encryption
